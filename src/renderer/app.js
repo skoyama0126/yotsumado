@@ -18,6 +18,7 @@ let activePaneId = 0;
 let previewOpen  = true;
 let previewRequest = 0;
 let draggedEntry = null;
+let marqueePointerDown = false;
 let renameClickTimer = null;
 function cancelRenameClick() {
   clearTimeout(renameClickTimer);
@@ -292,7 +293,27 @@ function updateSelection(paneId, tab) {
     const selected = tab.selectedPaths.has(entries[i].fullPath);
     row.classList.toggle('selected', selected);
     row.setAttribute('aria-selected', String(selected));
+    const checkbox = row.querySelector('.entry-select');
+    if (checkbox) checkbox.checked = selected;
   });
+  updateSelectionControls(paneId, tab);
+}
+
+function updateSelectionControls(paneId, tab) {
+  const pane = document.getElementById(`pane-${paneId}`);
+  if (!pane) return;
+  const count = selectedEntries(tab).length;
+  const selectAll = pane.querySelector('.select-all');
+  if (selectAll) {
+    selectAll.checked = tab.entries.length > 0 && count === tab.entries.length;
+    selectAll.indeterminate = count > 0 && count < tab.entries.length;
+  }
+  const deleteButton = pane.querySelector('.delete-selected');
+  if (deleteButton) {
+    deleteButton.disabled = count === 0;
+    deleteButton.textContent = count > 0 ? `🗑 ${count}件` : '🗑 削除';
+    deleteButton.title = count > 0 ? `選択した${count}件をゴミ箱へ移動` : '削除する項目を選択してください';
+  }
 }
 
 function selectedEntries(tab) {
@@ -317,6 +338,86 @@ function selectEntry(paneId, tab, index, modifiers = {}) {
   }
   tab.selectedIdx = index;
   updateSelection(paneId, tab);
+}
+
+function setupMarqueeSelection(wrap, paneId, tab, sorted) {
+  wrap.addEventListener('mousedown', event => {
+    if (event.button !== 0 || event.target.closest('input, button, thead, .col-resize-handle')) return;
+
+    const startRow = event.target.closest('tbody tr');
+    if (startRow) {
+      if (event.target.closest('.col-select, .file-icon, .file-name-text, .file-rename-input')) return;
+      const nameCell = event.target.closest('.col-name');
+      const nameContent = nameCell?.querySelector('.file-name-cell');
+      if (nameContent && event.clientX <= nameContent.getBoundingClientRect().right) return;
+    }
+
+    setActivePane(paneId);
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const baseSelection = event.ctrlKey ? new Set(tab.selectedPaths) : new Set();
+    let marquee = null;
+    let dragging = false;
+    marqueePointerDown = true;
+    event.preventDefault();
+
+    const updateMarquee = moveEvent => {
+      if (!dragging && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
+      if (!dragging) {
+        dragging = true;
+        marquee = document.createElement('div');
+        marquee.className = 'selection-marquee';
+        document.body.appendChild(marquee);
+      }
+
+      const left = Math.min(startX, moveEvent.clientX);
+      const top = Math.min(startY, moveEvent.clientY);
+      const right = Math.max(startX, moveEvent.clientX);
+      const bottom = Math.max(startY, moveEvent.clientY);
+      Object.assign(marquee.style, {
+        left: `${left}px`,
+        top: `${top}px`,
+        width: `${right - left}px`,
+        height: `${bottom - top}px`,
+      });
+
+      const nextSelection = new Set(baseSelection);
+      wrap.querySelectorAll('tbody tr').forEach((row, index) => {
+        const bounds = row.getBoundingClientRect();
+        if (bounds.right >= left && bounds.left <= right && bounds.bottom >= top && bounds.top <= bottom) {
+          nextSelection.add(sorted[index].fullPath);
+        }
+      });
+      tab.selectedPaths = nextSelection;
+      tab.selectionAnchor = selectedEntries(tab)[0]?.fullPath || null;
+      updateSelection(paneId, tab);
+      moveEvent.preventDefault();
+    };
+
+    const finishMarquee = () => {
+      document.removeEventListener('mousemove', updateMarquee);
+      document.removeEventListener('mouseup', finishMarquee);
+      marqueePointerDown = false;
+      marquee?.remove();
+      if (!dragging && !startRow && !event.ctrlKey) {
+        tab.selectedPaths.clear();
+        tab.selectionAnchor = null;
+        updateSelection(paneId, tab);
+      }
+      if (dragging) {
+        const suppressClick = clickEvent => {
+          clickEvent.preventDefault();
+          clickEvent.stopImmediatePropagation();
+          wrap.removeEventListener('click', suppressClick, true);
+        };
+        wrap.addEventListener('click', suppressClick, true);
+        setTimeout(() => wrap.removeEventListener('click', suppressClick, true), 0);
+      }
+    };
+
+    document.addEventListener('mousemove', updateMarquee);
+    document.addEventListener('mouseup', finishMarquee);
+  });
 }
 
 function selectedEntry(tab) {
@@ -851,6 +952,8 @@ function renderPane(paneId) {
   const btnUp      = makeBtn('↑', () => goUp(paneId));
   const btnRefresh   = makeBtn('⟳', () => refreshPane(paneId));
   const btnNewFolder = makeBtn('＋', () => createNewFolder(paneId, tab.path));
+  const btnDeleteSelected = makeBtn('🗑 削除', () => deleteEntries(paneId, selectedEntries(tab)));
+  btnDeleteSelected.className = 'delete-selected';
   btnBack.disabled = tab.historyIdx <= 0;
   btnFwd.disabled  = tab.historyIdx >= tab.history.length - 1;
   btnRefresh.title   = '更新';
@@ -905,6 +1008,7 @@ function renderPane(paneId) {
   addr.appendChild(btnNewFolder);
   addr.appendChild(breadcrumb);
   addr.appendChild(input);
+  addr.appendChild(btnDeleteSelected);
   el.appendChild(addr);
 
   // ─ ファイルリスト ─
@@ -914,6 +1018,7 @@ function renderPane(paneId) {
   setupFileDrop(wrap, paneId, tab.path);
 
   const sorted = sortEntries(tab.entries, tab.sortCol, tab.sortDir);
+  setupMarqueeSelection(wrap, paneId, tab, sorted);
 
   const table = document.createElement('table');
   table.className = 'file-table';
@@ -921,6 +1026,24 @@ function renderPane(paneId) {
   // thead
   const thead = document.createElement('thead');
   const hrow  = document.createElement('tr');
+  const selectTh = document.createElement('th');
+  selectTh.className = 'col-select';
+  const selectAll = document.createElement('input');
+  selectAll.type = 'checkbox';
+  selectAll.className = 'select-all';
+  selectAll.setAttribute('aria-label', 'このペインの項目をすべて選択');
+  selectAll.title = 'すべて選択／選択解除';
+  selectAll.addEventListener('click', event => event.stopPropagation());
+  selectAll.addEventListener('change', () => {
+    setActivePane(paneId);
+    tab.selectedPaths = selectAll.checked
+      ? new Set(tab.entries.map(entry => entry.fullPath))
+      : new Set();
+    tab.selectionAnchor = selectAll.checked ? sorted[0]?.fullPath || null : null;
+    updateSelection(paneId, tab);
+  });
+  selectTh.appendChild(selectAll);
+  hrow.appendChild(selectTh);
   [
     { col: 'name', label: 'ファイル名', resizeVar: '--col-size-w' },
     { col: 'size',  label: 'サイズ', resizeVar: '--col-size-w' },
@@ -968,6 +1091,27 @@ function renderPane(paneId) {
     if (tab.selectedPaths.has(entry.fullPath)) tr.classList.add('selected');
     tr.setAttribute('aria-selected', String(tab.selectedPaths.has(entry.fullPath)));
 
+    // 選択チェックボックス
+    const tdSelect = document.createElement('td');
+    tdSelect.className = 'col-select';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'entry-select';
+    checkbox.checked = tab.selectedPaths.has(entry.fullPath);
+    checkbox.setAttribute('aria-label', `${entry.name}を選択`);
+    checkbox.addEventListener('click', event => event.stopPropagation());
+    checkbox.addEventListener('dragstart', event => event.preventDefault());
+    checkbox.addEventListener('change', async () => {
+      setActivePane(paneId);
+      if (checkbox.checked) tab.selectedPaths.add(entry.fullPath);
+      else tab.selectedPaths.delete(entry.fullPath);
+      tab.selectionAnchor = entry.fullPath;
+      tab.selectedIdx = idx;
+      updateSelection(paneId, tab);
+      if (checkbox.checked) await showPreview(entry);
+    });
+    tdSelect.appendChild(checkbox);
+
     // 名前セル
     const tdName = document.createElement('td');
     tdName.className = 'col-name';
@@ -993,6 +1137,7 @@ function renderPane(paneId) {
     tdMtime.className = 'col-mtime';
     tdMtime.textContent = formatDate(entry.mtime);
 
+    tr.appendChild(tdSelect);
     tr.appendChild(tdName);
     tr.appendChild(tdSize);
     tr.appendChild(tdMtime);
@@ -1027,6 +1172,7 @@ function renderPane(paneId) {
 
     tr.draggable = true;
     tr.addEventListener('dragstart', event => {
+      if (marqueePointerDown) { event.preventDefault(); return; }
       cancelRenameClick();
       selectEntry(paneId, tab, idx);
       draggedEntry = entry;
@@ -1062,6 +1208,7 @@ function renderPane(paneId) {
 
   el.appendChild(wrap);
   wrap.scrollTop = tab.scrollTop || 0;
+  updateSelectionControls(paneId, tab);
 
   // クリックでアクティブ化
   el.onclick = () => setActivePane(paneId);
@@ -1240,7 +1387,8 @@ function togglePreview() {
 // ── キーボードショートカット ──────────────────────
 function onKeyDown(e) {
   cancelRenameClick();
-  if (e.target.closest?.('input, textarea, [contenteditable="true"]') ||
+  const editingInput = e.target.matches?.('input:not([type="checkbox"]), textarea, [contenteditable="true"]');
+  if (editingInput ||
       document.getElementById('input-dialog-overlay').style.display !== 'none') return;
   const pane = panes[activePaneId];
   const tab  = pane?.activeTab;
