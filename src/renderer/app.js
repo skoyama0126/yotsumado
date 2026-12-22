@@ -18,6 +18,7 @@ let activePaneId = 0;
 let previewOpen  = true;
 let previewRequest = 0;
 let draggedEntry = null;
+let marqueePointerDown = false;
 let renameClickTimer = null;
 function cancelRenameClick() {
   clearTimeout(renameClickTimer);
@@ -337,6 +338,86 @@ function selectEntry(paneId, tab, index, modifiers = {}) {
   }
   tab.selectedIdx = index;
   updateSelection(paneId, tab);
+}
+
+function setupMarqueeSelection(wrap, paneId, tab, sorted) {
+  wrap.addEventListener('mousedown', event => {
+    if (event.button !== 0 || event.target.closest('input, button, thead, .col-resize-handle')) return;
+
+    const startRow = event.target.closest('tbody tr');
+    if (startRow) {
+      if (event.target.closest('.col-select, .file-icon, .file-name-text, .file-rename-input')) return;
+      const nameCell = event.target.closest('.col-name');
+      const nameContent = nameCell?.querySelector('.file-name-cell');
+      if (nameContent && event.clientX <= nameContent.getBoundingClientRect().right) return;
+    }
+
+    setActivePane(paneId);
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const baseSelection = event.ctrlKey ? new Set(tab.selectedPaths) : new Set();
+    let marquee = null;
+    let dragging = false;
+    marqueePointerDown = true;
+    event.preventDefault();
+
+    const updateMarquee = moveEvent => {
+      if (!dragging && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
+      if (!dragging) {
+        dragging = true;
+        marquee = document.createElement('div');
+        marquee.className = 'selection-marquee';
+        document.body.appendChild(marquee);
+      }
+
+      const left = Math.min(startX, moveEvent.clientX);
+      const top = Math.min(startY, moveEvent.clientY);
+      const right = Math.max(startX, moveEvent.clientX);
+      const bottom = Math.max(startY, moveEvent.clientY);
+      Object.assign(marquee.style, {
+        left: `${left}px`,
+        top: `${top}px`,
+        width: `${right - left}px`,
+        height: `${bottom - top}px`,
+      });
+
+      const nextSelection = new Set(baseSelection);
+      wrap.querySelectorAll('tbody tr').forEach((row, index) => {
+        const bounds = row.getBoundingClientRect();
+        if (bounds.right >= left && bounds.left <= right && bounds.bottom >= top && bounds.top <= bottom) {
+          nextSelection.add(sorted[index].fullPath);
+        }
+      });
+      tab.selectedPaths = nextSelection;
+      tab.selectionAnchor = selectedEntries(tab)[0]?.fullPath || null;
+      updateSelection(paneId, tab);
+      moveEvent.preventDefault();
+    };
+
+    const finishMarquee = () => {
+      document.removeEventListener('mousemove', updateMarquee);
+      document.removeEventListener('mouseup', finishMarquee);
+      marqueePointerDown = false;
+      marquee?.remove();
+      if (!dragging && !startRow && !event.ctrlKey) {
+        tab.selectedPaths.clear();
+        tab.selectionAnchor = null;
+        updateSelection(paneId, tab);
+      }
+      if (dragging) {
+        const suppressClick = clickEvent => {
+          clickEvent.preventDefault();
+          clickEvent.stopImmediatePropagation();
+          wrap.removeEventListener('click', suppressClick, true);
+        };
+        wrap.addEventListener('click', suppressClick, true);
+        setTimeout(() => wrap.removeEventListener('click', suppressClick, true), 0);
+      }
+    };
+
+    document.addEventListener('mousemove', updateMarquee);
+    document.addEventListener('mouseup', finishMarquee);
+  });
 }
 
 function selectedEntry(tab) {
@@ -937,6 +1018,7 @@ function renderPane(paneId) {
   setupFileDrop(wrap, paneId, tab.path);
 
   const sorted = sortEntries(tab.entries, tab.sortCol, tab.sortDir);
+  setupMarqueeSelection(wrap, paneId, tab, sorted);
 
   const table = document.createElement('table');
   table.className = 'file-table';
@@ -1090,6 +1172,7 @@ function renderPane(paneId) {
 
     tr.draggable = true;
     tr.addEventListener('dragstart', event => {
+      if (marqueePointerDown) { event.preventDefault(); return; }
       cancelRenameClick();
       selectEntry(paneId, tab, idx);
       draggedEntry = entry;

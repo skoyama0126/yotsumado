@@ -379,6 +379,14 @@ textarea,
   overflow-x: hidden;
 }
 
+.selection-marquee {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+  border: 1px solid var(--accent2);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
 .file-table {
   width: 100%;
   table-layout: fixed;

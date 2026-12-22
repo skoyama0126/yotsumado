@@ -112,6 +112,19 @@ app.whenReady().then(async () => {
       check(selectedEntries(tab).length === tab.entries.length, 'header checkbox select all failed');
       document.querySelector('#pane-0 .select-all').click();
       check(selectedEntries(tab).length === 0, 'header checkbox clear failed');
+      const wrap = document.querySelector('#pane-0 .file-list-wrap');
+      const rowBounds = rows()[2].getBoundingClientRect();
+      const dragStart = rows()[2].querySelector('.col-mtime');
+      const dragStartBounds = dragStart.getBoundingClientRect();
+      dragStart.dispatchEvent(new MouseEvent('mousedown', {
+        button: 0, clientX: dragStartBounds.left + 2, clientY: rowBounds.top + 2, bubbles: true,
+      }));
+      document.dispatchEvent(new MouseEvent('mousemove', {
+        buttons: 1, clientX: rowBounds.right - 2, clientY: rows()[4].getBoundingClientRect().bottom - 2, bubbles: true,
+      }));
+      document.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }));
+      check(selectedEntries(tab).length === 3, 'drag rectangle selection failed');
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
       click(1); click(3, {ctrlKey:true});
       check(selectedEntries(tab).length === 2, 'Ctrl multiselect failed');
       rows()[3].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}));
