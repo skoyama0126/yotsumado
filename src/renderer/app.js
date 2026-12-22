@@ -292,7 +292,27 @@ function updateSelection(paneId, tab) {
     const selected = tab.selectedPaths.has(entries[i].fullPath);
     row.classList.toggle('selected', selected);
     row.setAttribute('aria-selected', String(selected));
+    const checkbox = row.querySelector('.entry-select');
+    if (checkbox) checkbox.checked = selected;
   });
+  updateSelectionControls(paneId, tab);
+}
+
+function updateSelectionControls(paneId, tab) {
+  const pane = document.getElementById(`pane-${paneId}`);
+  if (!pane) return;
+  const count = selectedEntries(tab).length;
+  const selectAll = pane.querySelector('.select-all');
+  if (selectAll) {
+    selectAll.checked = tab.entries.length > 0 && count === tab.entries.length;
+    selectAll.indeterminate = count > 0 && count < tab.entries.length;
+  }
+  const deleteButton = pane.querySelector('.delete-selected');
+  if (deleteButton) {
+    deleteButton.disabled = count === 0;
+    deleteButton.textContent = count > 0 ? `🗑 ${count}件` : '🗑 削除';
+    deleteButton.title = count > 0 ? `選択した${count}件をゴミ箱へ移動` : '削除する項目を選択してください';
+  }
 }
 
 function selectedEntries(tab) {
@@ -851,6 +871,8 @@ function renderPane(paneId) {
   const btnUp      = makeBtn('↑', () => goUp(paneId));
   const btnRefresh   = makeBtn('⟳', () => refreshPane(paneId));
   const btnNewFolder = makeBtn('＋', () => createNewFolder(paneId, tab.path));
+  const btnDeleteSelected = makeBtn('🗑 削除', () => deleteEntries(paneId, selectedEntries(tab)));
+  btnDeleteSelected.className = 'delete-selected';
   btnBack.disabled = tab.historyIdx <= 0;
   btnFwd.disabled  = tab.historyIdx >= tab.history.length - 1;
   btnRefresh.title   = '更新';
@@ -905,6 +927,7 @@ function renderPane(paneId) {
   addr.appendChild(btnNewFolder);
   addr.appendChild(breadcrumb);
   addr.appendChild(input);
+  addr.appendChild(btnDeleteSelected);
   el.appendChild(addr);
 
   // ─ ファイルリスト ─
@@ -921,6 +944,24 @@ function renderPane(paneId) {
   // thead
   const thead = document.createElement('thead');
   const hrow  = document.createElement('tr');
+  const selectTh = document.createElement('th');
+  selectTh.className = 'col-select';
+  const selectAll = document.createElement('input');
+  selectAll.type = 'checkbox';
+  selectAll.className = 'select-all';
+  selectAll.setAttribute('aria-label', 'このペインの項目をすべて選択');
+  selectAll.title = 'すべて選択／選択解除';
+  selectAll.addEventListener('click', event => event.stopPropagation());
+  selectAll.addEventListener('change', () => {
+    setActivePane(paneId);
+    tab.selectedPaths = selectAll.checked
+      ? new Set(tab.entries.map(entry => entry.fullPath))
+      : new Set();
+    tab.selectionAnchor = selectAll.checked ? sorted[0]?.fullPath || null : null;
+    updateSelection(paneId, tab);
+  });
+  selectTh.appendChild(selectAll);
+  hrow.appendChild(selectTh);
   [
     { col: 'name', label: 'ファイル名', resizeVar: '--col-size-w' },
     { col: 'size',  label: 'サイズ', resizeVar: '--col-size-w' },
@@ -968,6 +1009,27 @@ function renderPane(paneId) {
     if (tab.selectedPaths.has(entry.fullPath)) tr.classList.add('selected');
     tr.setAttribute('aria-selected', String(tab.selectedPaths.has(entry.fullPath)));
 
+    // 選択チェックボックス
+    const tdSelect = document.createElement('td');
+    tdSelect.className = 'col-select';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'entry-select';
+    checkbox.checked = tab.selectedPaths.has(entry.fullPath);
+    checkbox.setAttribute('aria-label', `${entry.name}を選択`);
+    checkbox.addEventListener('click', event => event.stopPropagation());
+    checkbox.addEventListener('dragstart', event => event.preventDefault());
+    checkbox.addEventListener('change', async () => {
+      setActivePane(paneId);
+      if (checkbox.checked) tab.selectedPaths.add(entry.fullPath);
+      else tab.selectedPaths.delete(entry.fullPath);
+      tab.selectionAnchor = entry.fullPath;
+      tab.selectedIdx = idx;
+      updateSelection(paneId, tab);
+      if (checkbox.checked) await showPreview(entry);
+    });
+    tdSelect.appendChild(checkbox);
+
     // 名前セル
     const tdName = document.createElement('td');
     tdName.className = 'col-name';
@@ -993,6 +1055,7 @@ function renderPane(paneId) {
     tdMtime.className = 'col-mtime';
     tdMtime.textContent = formatDate(entry.mtime);
 
+    tr.appendChild(tdSelect);
     tr.appendChild(tdName);
     tr.appendChild(tdSize);
     tr.appendChild(tdMtime);
@@ -1062,6 +1125,7 @@ function renderPane(paneId) {
 
   el.appendChild(wrap);
   wrap.scrollTop = tab.scrollTop || 0;
+  updateSelectionControls(paneId, tab);
 
   // クリックでアクティブ化
   el.onclick = () => setActivePane(paneId);
@@ -1240,7 +1304,8 @@ function togglePreview() {
 // ── キーボードショートカット ──────────────────────
 function onKeyDown(e) {
   cancelRenameClick();
-  if (e.target.closest?.('input, textarea, [contenteditable="true"]') ||
+  const editingInput = e.target.matches?.('input:not([type="checkbox"]), textarea, [contenteditable="true"]');
+  if (editingInput ||
       document.getElementById('input-dialog-overlay').style.display !== 'none') return;
   const pane = panes[activePaneId];
   const tab  = pane?.activeTab;

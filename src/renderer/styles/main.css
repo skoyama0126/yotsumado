@@ -324,6 +324,12 @@ textarea,
 }
 .addr-bar button:hover { background: var(--bg4); color: var(--text); }
 .addr-bar button:disabled { opacity: 0.3; cursor: default; }
+.addr-bar .delete-selected {
+  flex-shrink: 0;
+  min-width: 52px;
+  color: #d52b43;
+}
+.addr-bar .delete-selected:not(:disabled):hover { background: #d52b43; color: #fff; }
 
 .addr-input {
   flex: 1;
@@ -425,6 +431,23 @@ textarea,
   text-overflow: ellipsis;
   max-width: 0;
 }
+
+.file-table .col-select {
+  width: 32px;
+  min-width: 32px;
+  max-width: 32px;
+  padding-left: 8px;
+  padding-right: 2px;
+  text-align: center;
+}
+.file-table input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  vertical-align: middle;
+}
+.file-table tbody tr.selected input[type="checkbox"] { accent-color: #fff; }
 
 .file-table td.col-name {
   overflow: hidden;

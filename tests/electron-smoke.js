@@ -104,6 +104,14 @@ app.whenReady().then(async () => {
       const rows = () => document.querySelectorAll('#pane-0 tbody tr');
       const click = (i, flags = {}) => rows()[i].dispatchEvent(new MouseEvent('click', {bubbles:true, ...flags}));
       const tab = panes[0].activeTab;
+      const checkboxes = () => document.querySelectorAll('#pane-0 .entry-select');
+      checkboxes()[0].click(); checkboxes()[2].click();
+      check(selectedEntries(tab).length === 2, 'checkbox multiselect failed');
+      check(document.querySelector('#pane-0 .delete-selected').textContent.includes('2件'), 'delete button count missing');
+      document.querySelector('#pane-0 .select-all').click();
+      check(selectedEntries(tab).length === tab.entries.length, 'header checkbox select all failed');
+      document.querySelector('#pane-0 .select-all').click();
+      check(selectedEntries(tab).length === 0, 'header checkbox clear failed');
       click(1); click(3, {ctrlKey:true});
       check(selectedEntries(tab).length === 2, 'Ctrl multiselect failed');
       rows()[3].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}));
@@ -123,7 +131,8 @@ app.whenReady().then(async () => {
       check(selectedEntries(tab).length === 0, 'clear selection failed');
       click(1); click(3, {ctrlKey:true});
       window.confirm = () => false;
-      await deleteEntries(0, selectedEntries(tab));
+      document.querySelector('#pane-0 .delete-selected').click();
+      await new Promise(resolve => setTimeout(resolve, 50));
       check(selectedEntries(tab).length === 2, 'cancel changed selection');
       let notice = '';
       window.alert = message => { notice = message; };
@@ -179,8 +188,8 @@ app.whenReady().then(async () => {
         const bounds = pane.querySelector('.file-list-wrap').getBoundingClientRect();
         check(table.getBoundingClientRect().right <= bounds.right + 1, 'long name expanded table');
         const cells = table.querySelectorAll('tbody tr:first-child td');
-        check(cells[2].getBoundingClientRect().right <= bounds.right + 1, 'date column is outside pane');
-        const name = cells[0].querySelector('.file-name-text');
+        check(cells[3].getBoundingClientRect().right <= bounds.right + 1, 'date column is outside pane');
+        const name = cells[1].querySelector('.file-name-text');
         check(name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis', 'long name is not truncated');
         check(name.title.includes('長いファイル名'), 'full filename tooltip missing');
       }
