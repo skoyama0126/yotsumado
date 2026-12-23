@@ -151,6 +151,8 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   applyTheme(localStorage.getItem('theme') || 'light');
   setupThemeSwitcher();
+  applyFontScale(Number(localStorage.getItem('fontScale')) || 1);
+  setupFontScaleSwitcher();
   restoreColumnWidths();
   restorePaneState();
   renderSidebar();
@@ -680,17 +682,46 @@ async function deleteEntries(paneId, entries) {
   const extra = targets.length > 5 ? `\nほか${targets.length - 5}件` : '';
   if (!confirm(`${targets.length}件をゴミ箱に移動しますか？\n\n${names}${extra}`)) return;
   deletionRunning = true;
+  const groupId = `delete-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const failures = [];
   try {
     for (const entry of targets) {
       try {
-        const result = await window.api.deletePath(entry.fullPath);
+        const result = await window.api.deletePath(entry.fullPath, groupId);
         if (result?.error) failures.push(`${entry.name}: ${result.error}`);
       } catch (error) { failures.push(`${entry.name}: ${error.message}`); }
     }
     await Promise.all(panes.map(pane => refreshPane(pane.id)));
     if (failures.length) alert(`${targets.length - failures.length}件をゴミ箱へ移動しました。\n失敗した${failures.length}件:\n${failures.join('\n')}`);
   } finally { deletionRunning = false; }
+}
+
+let toastTimer = null;
+function showToast(message) {
+  let toast = document.getElementById('app-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'app-toast';
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('visible'), 2200);
+}
+
+let undoRunning = false;
+async function undoLastOperation() {
+  if (undoRunning) return;
+  undoRunning = true;
+  try {
+    const result = await window.api.undoLastOperation();
+    if (result?.error) { alert(`元に戻せませんでした: ${result.error}`); return; }
+    if (result?.empty) { showToast('元に戻せる操作はありません'); return; }
+    await Promise.all(panes.map(pane => refreshPane(pane.id)));
+    showToast(`${result.label || '操作'}を元に戻しました`);
+  } catch (error) { alert(`元に戻せませんでした: ${error.message}`); }
+  finally { undoRunning = false; }
 }
 
 // ── 外部ツール連携（サクラエディタ・TortoiseGitなど） ──
@@ -878,6 +909,21 @@ function setupThemeSwitcher() {
   document.querySelectorAll('.theme-swatch').forEach(el => {
     el.addEventListener('click', () => applyTheme(el.dataset.themeValue));
   });
+}
+
+const FONT_SCALES = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
+function applyFontScale(scale) {
+  const selected = FONT_SCALES.includes(scale) ? scale : 1;
+  window.api.setZoomFactor(selected);
+  document.documentElement.dataset.fontScale = String(selected);
+  localStorage.setItem('fontScale', String(selected));
+  const select = document.getElementById('font-scale-select');
+  if (select) select.value = String(selected);
+}
+
+function setupFontScaleSwitcher() {
+  const select = document.getElementById('font-scale-select');
+  select?.addEventListener('change', () => applyFontScale(Number(select.value)));
 }
 
 // ── ウィンドウ内レイアウトの保存・リサイズ ─────────
@@ -1249,7 +1295,15 @@ function renderPane(paneId) {
   const btnUp      = makeBtn('↑', () => goUp(paneId));
   const btnRefresh   = makeBtn('⟳', () => refreshPane(paneId));
   const btnNewFolder = makeBtn('＋', () => createNewFolder(paneId, tab.path));
+  const btnCopyPath = makeBtn('⧉', async () => {
+    const result = await window.api.copyText(tab.path);
+    if (result?.error) alert(`パスをコピーできませんでした: ${result.error}`);
+    else showToast('現在のパスをコピーしました');
+  });
   const btnDeleteSelected = makeBtn('🗑 削除', () => deleteEntries(paneId, selectedEntries(tab)));
+  btnCopyPath.className = 'copy-path';
+  btnCopyPath.title = '現在のパスをコピー';
+  btnCopyPath.setAttribute('aria-label', '現在のパスをコピー');
   btnDeleteSelected.className = 'delete-selected';
   btnBack.disabled = tab.historyIdx <= 0;
   btnFwd.disabled  = tab.historyIdx >= tab.history.length - 1;
@@ -1354,6 +1408,7 @@ function renderPane(paneId) {
   addr.appendChild(breadcrumb);
   addr.appendChild(input);
   addr.appendChild(pathSuggestions);
+  addr.appendChild(btnCopyPath);
   addr.appendChild(viewSelect);
   addr.appendChild(searchInput);
   addr.appendChild(btnDeleteSelected);
@@ -1778,6 +1833,7 @@ function onKeyDown(e) {
   if (!tab) return;
   const key = e.key.toLowerCase();
   const entries = visibleEntries(tab);
+  if (e.ctrlKey && !e.shiftKey && key === 'z') { e.preventDefault(); undoLastOperation(); return; }
   if (e.key === 'F5') { e.preventDefault(); refreshPane(activePaneId); return; }
   if ((e.ctrlKey && key === 'l') || (e.altKey && key === 'd')) {
     e.preventDefault();

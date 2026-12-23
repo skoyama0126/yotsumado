@@ -1,15 +1,53 @@
-const { app, BrowserWindow, ipcMain, shell, Menu, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, dialog, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 const APP_ID = 'com.myexplorer.app';
 const { transferPath } = require('./file-transfer');
+const { UndoHistory } = require('./undo-history');
 
 // 改名前の保存先を維持し、クイックアクセス・タブ・テーマの設定を引き継ぐ。
 app.setPath('userData', path.join(app.getPath('appData'), 'myexplorer'));
 const windowStatePath = path.join(app.getPath('userData'), 'window-state.json');
 const fileIconCache = new Map();
+const undoHistory = new UndoHistory(target => shell.trashItem(target));
+
+// shell.trashItemは復元先を返さないため、操作前後の$Iメタデータ差分から
+// このアプリがゴミ箱へ移した実体（$R）を特定する。
+function recycleInfoFiles(targetPath) {
+  if (process.platform !== 'win32') return new Map();
+  const recycleRoot = path.join(path.parse(targetPath).root, '$Recycle.Bin');
+  const result = new Map();
+  try {
+    for (const owner of fs.readdirSync(recycleRoot)) {
+      const ownerDirectory = path.join(recycleRoot, owner);
+      let names = [];
+      try { names = fs.readdirSync(ownerDirectory); } catch (_) { continue; }
+      for (const name of names) {
+        if (!name.toUpperCase().startsWith('$I')) continue;
+        const infoPath = path.join(ownerDirectory, name);
+        try { result.set(infoPath, fs.statSync(infoPath).mtimeMs); } catch (_) {}
+      }
+    }
+  } catch (_) {}
+  return result;
+}
+
+function findRecycledItem(originalPath, before) {
+  const original = path.resolve(originalPath).toLowerCase();
+  const candidates = [...recycleInfoFiles(originalPath)]
+    .filter(([infoPath]) => !before.has(infoPath))
+    .sort((a, b) => b[1] - a[1]);
+  for (const [infoPath] of candidates) {
+    try {
+      const metadata = fs.readFileSync(infoPath).toString('utf16le').toLowerCase();
+      const dataPath = path.join(path.dirname(infoPath), `$R${path.basename(infoPath).slice(2)}`);
+      if (metadata.includes(original) && fs.existsSync(dataPath)) return { original: originalPath, infoPath, dataPath };
+    } catch (_) {}
+  }
+  return null;
+}
 
 // 既定の英語メニューバー（File/Edit/View/Window/Help）は使わない。独自UIで操作するため非表示にする。
 Menu.setApplicationMenu(null);
@@ -106,6 +144,7 @@ ipcMain.handle('rename-path', async (_, source, name) => {
       throw new Error('同じ名前のファイルまたはフォルダが既にあります');
     }
     fs.renameSync(source, destination);
+    undoHistory.record({ type: 'rename', source: destination, destination: source, label: '名前の変更' });
     return { ok: true };
   } catch (error) { return { error: error.message }; }
 });
@@ -204,11 +243,20 @@ ipcMain.handle('get-file-icon', async (_, filePath, size = 'small') => {
     const extension = path.extname(filePath).toLowerCase();
     const cacheKey = `${size}:${stat.isDirectory() ? '<folder>' : ['.exe', '.lnk', '.ico'].includes(extension) ? filePath : extension || '<file>'}`;
     if (!fileIconCache.has(cacheKey)) {
-      const icon = await app.getFileIcon(filePath, { size: size === 'large' ? 'large' : 'small' });
+      // 最初に表示したフォルダ固有のアイコンを全フォルダへ流用しない。
+      // desktop.ini等を持たないuserDataフォルダからWindows標準フォルダアイコンを取得する。
+      const iconPath = stat.isDirectory() ? app.getPath('userData') : filePath;
+      const icon = await app.getFileIcon(iconPath, { size: size === 'large' ? 'large' : 'small' });
       fileIconCache.set(cacheKey, icon.toDataURL());
     }
     return fileIconCache.get(cacheKey);
   } catch (_) { return null; }
+});
+
+ipcMain.handle('copy-text', (_, text) => {
+  if (typeof text !== 'string') return { error: 'コピーする文字列が不正です' };
+  clipboard.writeText(text);
+  return { ok: true };
 });
 
 ipcMain.handle('resolve-path', (_, input) => {
@@ -221,7 +269,8 @@ ipcMain.handle('resolve-path', (_, input) => {
 // コピー（ファイル・フォルダ再帰対応）
 ipcMain.handle('copy-path', async (_, srcPath, destDir) => {
   try {
-    await transferPath(srcPath, destDir);
+    const result = await transferPath(srcPath, destDir);
+    if (!result.skipped) undoHistory.record({ type: 'copy', destination: result.destination, label: 'コピー' });
     return { ok: true };
   } catch (err) {
     return { error: err.message };
@@ -231,7 +280,8 @@ ipcMain.handle('copy-path', async (_, srcPath, destDir) => {
 // 移動（同ドライブはrename、跨ぐ場合はcopy+delete）
 ipcMain.handle('move-path', async (_, srcPath, destDir) => {
   try {
-    await transferPath(srcPath, destDir, true);
+    const result = await transferPath(srcPath, destDir, true);
+    if (!result.skipped) undoHistory.record({ type: 'move', source: result.destination, destination: srcPath, label: '移動' });
     return { ok: true };
   } catch (err) {
     return { error: err.message };
@@ -251,6 +301,11 @@ ipcMain.handle('transfer-path', async (event, request) => {
         if (!event.sender.isDestroyed()) event.sender.send('transfer-progress', { id, ...progress });
       },
     });
+    if (!result.skipped) {
+      undoHistory.record(request.move
+        ? { type: 'move', source: result.destination, destination: request.source, label: '移動' }
+        : { type: 'copy', destination: result.destination, label: 'コピー' });
+    }
     return { ok: true, ...result };
   } catch (error) {
     return { error: error.message, code: error.code, destination: error.destination };
@@ -300,14 +355,25 @@ ipcMain.handle('watch-directories', (event, directories) => {
 });
 
 // 削除（ゴミ箱へ）
-ipcMain.handle('delete-path', async (_, targetPath) => {
+ipcMain.handle('delete-path', async (_, targetPath, groupId) => {
   try {
+    if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath)) throw new Error('パスが不正です');
+    const before = recycleInfoFiles(targetPath);
     await shell.trashItem(targetPath);
-    return { ok: true };
+    const item = findRecycledItem(targetPath, before);
+    undoHistory.record({
+      type: 'delete',
+      items: item ? [item] : [],
+      unavailable: item ? [] : [targetPath],
+      label: '削除',
+    }, groupId);
+    return { ok: true, undoable: !!item };
   } catch (err) {
     return { error: err.message };
   }
 });
+
+ipcMain.handle('undo-last-operation', () => undoHistory.undo());
 
 // 外部ツール（サクラエディタ・TortoiseGitなど）の実行ファイルを選択
 ipcMain.handle('pick-exe-path', async () => {

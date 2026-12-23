@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   writeFileClipboard: (p, cut) => ipcRenderer.invoke('write-file-clipboard', p, cut),
@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('api', {
   readText:      (p) => ipcRenderer.invoke('read-text', p),
   readImage:     (p) => ipcRenderer.invoke('read-image', p),
   getFileIcon:   (p, size) => ipcRenderer.invoke('get-file-icon', p, size),
+  copyText:      text => ipcRenderer.invoke('copy-text', text),
+  setZoomFactor: factor => webFrame.setZoomFactor(factor),
   resolvePath:   input => ipcRenderer.invoke('resolve-path', input),
   copyPath:      (src, destDir) => ipcRenderer.invoke('copy-path', src, destDir),
   movePath:      (src, destDir) => ipcRenderer.invoke('move-path', src, destDir),
@@ -29,7 +31,8 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('directory-changed', listener);
     return () => ipcRenderer.removeListener('directory-changed', listener);
   },
-  deletePath:    (p) => ipcRenderer.invoke('delete-path', p),
+  deletePath:    (p, groupId) => ipcRenderer.invoke('delete-path', p, groupId),
+  undoLastOperation: () => ipcRenderer.invoke('undo-last-operation'),
   pickExePath:   () => ipcRenderer.invoke('pick-exe-path'),
   runExe:        (exePath, args) => ipcRenderer.invoke('run-exe', exePath, args),
   findTortoiseGit: () => ipcRenderer.invoke('find-tortoisegit'),
