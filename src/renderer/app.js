@@ -26,7 +26,7 @@ function saveQuickAccess() {
   localStorage.setItem('quickAccess', JSON.stringify(quickAccess));
 }
 let activePaneId = 0;
-let previewOpen  = true;
+let previewOpen  = localStorage.getItem('previewOpen') !== 'false';
 let previewRequest = 0;
 let draggedEntry = null;
 let marqueePointerDown = false;
@@ -75,6 +75,7 @@ class Pane {
       selectedPaths: new Set(),
       selectionAnchor: null,
       searchQuery: '',
+      viewMode: 'details',
     };
     this.tabs.push(tab);
     this.activeTabId = tab.id;
@@ -112,7 +113,7 @@ function savePaneState() {
     activePaneId,
     panes: panes.map(pane => ({
       activeTabIndex: pane.tabs.findIndex(t => t.id === pane.activeTabId),
-      tabs: pane.tabs.map(t => ({ path: t.path, locked: t.locked })),
+      tabs: pane.tabs.map(t => ({ path: t.path, locked: t.locked, viewMode: t.viewMode })),
     })),
   };
   localStorage.setItem('paneState', JSON.stringify(state));
@@ -133,6 +134,7 @@ function restorePaneState() {
     ps.tabs.forEach(t => {
       const tab = pane.addTab(t.path);
       tab.locked = !!t.locked;
+      if (['details', 'list', 'large'].includes(t.viewMode)) tab.viewMode = t.viewMode;
     });
     const idx = Math.min(ps.activeTabIndex ?? 0, pane.tabs.length - 1);
     pane.activeTabId = pane.tabs[Math.max(idx, 0)].id;
@@ -153,6 +155,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   restorePaneState();
   renderSidebar();
   renderAllPanes();
+  setupLayoutResizing();
   setupPreviewToggle();
   setupContextMenu();
   setupTransferPanel();
@@ -229,12 +232,35 @@ function iconOf(entry) {
   return '📃';
 }
 
+function typeOf(entry) {
+  if (entry.isDir) return 'ファイル フォルダー';
+  const extension = extOf(entry.name);
+  const known = {
+    txt: 'テキスト ドキュメント', md: 'Markdown ファイル', pdf: 'PDF ファイル',
+    jpg: 'JPEG 画像', jpeg: 'JPEG 画像', png: 'PNG 画像', gif: 'GIF 画像', webp: 'WebP 画像',
+    exe: 'アプリケーション', msi: 'Windows インストーラー', zip: 'ZIP アーカイブ',
+    mp3: 'MP3 オーディオ', wav: 'WAV オーディオ', mp4: 'MP4 ビデオ',
+  };
+  return known[extension] || (extension ? `${extension.toUpperCase()} ファイル` : 'ファイル');
+}
+
+function applyNativeIcon(element, entry, viewMode) {
+  element.textContent = iconOf(entry);
+  window.api.getFileIcon(entry.fullPath, viewMode === 'large' ? 'large' : 'small').then(data => {
+    if (!element.isConnected || !data) return;
+    element.textContent = '';
+    element.style.backgroundImage = `url("${data}")`;
+    element.classList.add('native-file-icon');
+  }).catch(() => {});
+}
+
 function sortEntries(entries, col, dir) {
   return [...entries].sort((a, b) => {
     // フォルダ優先
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     let va, vb;
     if (col === 'name')  { va = a.name.toLowerCase(); vb = b.name.toLowerCase(); }
+    else if (col === 'type') { va = typeOf(a); vb = typeOf(b); }
     else if (col === 'size')  { va = a.size ?? -1; vb = b.size ?? -1; }
     else if (col === 'mtime') { va = a.mtime ?? 0; vb = b.mtime ?? 0; }
     if (va < vb) return dir === 'asc' ? -1 : 1;
@@ -434,6 +460,13 @@ function updateSelectionControls(paneId, tab) {
     deleteButton.disabled = count === 0;
     deleteButton.textContent = count > 0 ? `🗑 ${count}件` : '🗑 削除';
     deleteButton.title = count > 0 ? `選択した${count}件をゴミ箱へ移動` : '削除する項目を選択してください';
+  }
+  const status = pane.querySelector('.pane-status');
+  if (status) {
+    const selected = selectedEntries(tab);
+    const selectedBytes = selected.reduce((sum, entry) => sum + (entry.isDir ? 0 : entry.size || 0), 0);
+    status.textContent = `${visible.length}${tab.searchQuery ? ` / ${tab.entries.length}` : ''}項目` +
+      (selected.length ? ` ｜ ${selected.length}項目選択${selectedBytes ? ` (${formatSize(selectedBytes)})` : ''}` : '');
   }
 }
 
@@ -847,8 +880,80 @@ function setupThemeSwitcher() {
   });
 }
 
+// ── ウィンドウ内レイアウトの保存・リサイズ ─────────
+function setupLayoutResizing() {
+  const sidebar = document.getElementById('sidebar');
+  const sidebarWidth = Number(localStorage.getItem('layout:sidebarWidth'));
+  if (sidebarWidth >= 140) sidebar.style.width = `${sidebarWidth}px`;
+  const sidebarDivider = document.getElementById('sidebar-divider');
+  sidebarDivider.addEventListener('mousedown', event => {
+    const startX = event.clientX;
+    const startWidth = sidebar.getBoundingClientRect().width;
+    const move = e => { sidebar.style.width = `${Math.max(140, Math.min(420, startWidth + e.clientX - startX))}px`; };
+    const up = () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      localStorage.setItem('layout:sidebarWidth', Math.round(sidebar.getBoundingClientRect().width));
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  });
+
+  document.querySelectorAll('.pane-divider-v').forEach((divider, index) => {
+    const row = divider.parentElement;
+    const first = divider.previousElementSibling;
+    const second = divider.nextElementSibling;
+    const key = `layout:vertical:${index}`;
+    const saved = Number(localStorage.getItem(key));
+    const apply = percent => {
+      first.style.flex = `0 0 calc(${percent}% - 2px)`;
+      second.style.flex = '1 1 0';
+    };
+    if (saved >= 20 && saved <= 80) apply(saved);
+    divider.addEventListener('mousedown', () => {
+      const move = e => {
+        const bounds = row.getBoundingClientRect();
+        apply(Math.max(20, Math.min(80, (e.clientX - bounds.left) / bounds.width * 100)));
+      };
+      const up = () => {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        const bounds = row.getBoundingClientRect();
+        localStorage.setItem(key, (first.getBoundingClientRect().width / bounds.width * 100).toFixed(2));
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    });
+  });
+
+  const horizontal = document.querySelector('.pane-divider-h');
+  const area = document.getElementById('pane-area');
+  const top = horizontal.previousElementSibling;
+  const bottom = horizontal.nextElementSibling;
+  const savedHorizontal = Number(localStorage.getItem('layout:horizontal'));
+  const applyHorizontal = percent => {
+    top.style.flex = `0 0 calc(${percent}% - 2px)`;
+    bottom.style.flex = '1 1 0';
+  };
+  if (savedHorizontal >= 20 && savedHorizontal <= 80) applyHorizontal(savedHorizontal);
+  horizontal.addEventListener('mousedown', () => {
+    const move = e => {
+      const bounds = area.getBoundingClientRect();
+      applyHorizontal(Math.max(20, Math.min(80, (e.clientY - bounds.top) / bounds.height * 100)));
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      const bounds = area.getBoundingClientRect();
+      localStorage.setItem('layout:horizontal', (top.getBoundingClientRect().height / bounds.height * 100).toFixed(2));
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  });
+}
+
 // ── 列幅の復元・ドラッグリサイズ ────────────────────
-const COL_WIDTH_VARS = ['--col-size-w', '--col-mtime-w'];
+const COL_WIDTH_VARS = ['--col-type-w', '--col-size-w', '--col-mtime-w'];
 
 function restoreColumnWidths() {
   COL_WIDTH_VARS.forEach(varName => {
@@ -902,13 +1007,12 @@ const COL_PADDING = 24; // 左右パディング16px + 余白
 function measureColumnWidth(col, entriesList) {
   const headerFont = "600 11px 'Segoe UI', 'Yu Gothic UI', sans-serif";
   const bodyFont   = "11px Consolas, monospace";
-  const headerLabel = col === 'size' ? 'サイズ' : '更新日時';
+  const headerLabel = col === 'size' ? 'サイズ' : col === 'type' ? '種類' : '更新日時';
 
   let maxW = textWidth(headerLabel, headerFont);
   entriesList.forEach(entry => {
-    const text = col === 'size'
-      ? (entry.isDir ? '' : formatSize(entry.size))
-      : formatDate(entry.mtime);
+    const text = col === 'size' ? (entry.isDir ? '' : formatSize(entry.size))
+      : col === 'type' ? typeOf(entry) : formatDate(entry.mtime);
     const w = textWidth(text, bodyFont);
     if (w > maxW) maxW = w;
   });
@@ -923,7 +1027,7 @@ function autoFitColumn(paneId, col, varName) {
 
 // ナビゲーション時の自動調整: ユーザーが手動調整していない列だけ、全ペインの表示内容に合わせて幅を更新
 function autoFitUnlockedColumns() {
-  [{ col: 'size', varName: '--col-size-w' }, { col: 'mtime', varName: '--col-mtime-w' }]
+  [{ col: 'type', varName: '--col-type-w' }, { col: 'size', varName: '--col-size-w' }, { col: 'mtime', varName: '--col-mtime-w' }]
     .forEach(({ col, varName }) => {
       if (hasCustomColumnWidth(varName)) return;
       let maxW = 50;
@@ -973,8 +1077,35 @@ async function renderSidebar() {
 function renderQuickAccess() {
   const ul = document.getElementById('quick-list');
   ul.innerHTML = '';
+  let draggedQuickIndex = null;
   quickAccess.forEach((item, idx) => {
     const li = document.createElement('li');
+    li.draggable = true;
+    li.addEventListener('dragstart', event => {
+      draggedQuickIndex = idx;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', String(idx));
+    });
+    li.addEventListener('dragover', event => {
+      if (draggedQuickIndex === null || draggedQuickIndex === idx) return;
+      event.preventDefault();
+      li.classList.add('quick-drag-over');
+    });
+    li.addEventListener('dragleave', () => li.classList.remove('quick-drag-over'));
+    li.addEventListener('drop', event => {
+      event.preventDefault();
+      li.classList.remove('quick-drag-over');
+      if (draggedQuickIndex === null || draggedQuickIndex === idx) return;
+      const [moved] = quickAccess.splice(draggedQuickIndex, 1);
+      quickAccess.splice(idx, 0, moved);
+      draggedQuickIndex = null;
+      saveQuickAccess();
+      renderQuickAccess();
+    });
+    li.addEventListener('dragend', () => {
+      draggedQuickIndex = null;
+      document.querySelectorAll('#quick-list .quick-drag-over').forEach(element => element.classList.remove('quick-drag-over'));
+    });
     const span = document.createElement('span');
     span.className = 'file-name-text';
     span.textContent = `⭐ ${item.label || labelOf(item.path)}`;
@@ -1128,18 +1259,27 @@ function renderPane(paneId) {
   const input = document.createElement('input');
   input.className = 'addr-input';
   input.type = 'text';
+  input.setAttribute('list', `path-suggestions-${paneId}`);
   input.style.display = 'none';
   input.value = tab.path;
   input.addEventListener('keydown', async (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      await navigateTo(paneId, input.value.trim());
+      const resolved = await window.api.resolvePath(input.value);
+      if (resolved) await navigateTo(paneId, resolved);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       renderPane(paneId);
     }
   });
   input.addEventListener('blur', () => renderPane(paneId));
+  const pathSuggestions = document.createElement('datalist');
+  pathSuggestions.id = `path-suggestions-${paneId}`;
+  [...new Set([...tab.history, ...quickAccess.map(item => item.path)])].forEach(pathValue => {
+    const option = document.createElement('option');
+    option.value = pathValue;
+    pathSuggestions.appendChild(option);
+  });
 
   const searchInput = document.createElement('input');
   searchInput.className = 'pane-search';
@@ -1162,6 +1302,22 @@ function renderPane(paneId) {
       tab.searchQuery = '';
       renderPane(paneId);
     }
+  });
+
+  const viewSelect = document.createElement('select');
+  viewSelect.className = 'view-mode-select';
+  viewSelect.title = '表示モード';
+  [['details', '詳細'], ['list', '一覧'], ['large', '大アイコン']].forEach(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    viewSelect.appendChild(option);
+  });
+  viewSelect.value = tab.viewMode;
+  viewSelect.addEventListener('change', () => {
+    tab.viewMode = viewSelect.value;
+    tab.scrollTop = 0;
+    renderPane(paneId);
   });
 
   // パスのブレッドクラム表示。クリックでその階層へ移動、背面クリックで手入力モードへ
@@ -1197,6 +1353,8 @@ function renderPane(paneId) {
   addr.appendChild(btnNewFolder);
   addr.appendChild(breadcrumb);
   addr.appendChild(input);
+  addr.appendChild(pathSuggestions);
+  addr.appendChild(viewSelect);
   addr.appendChild(searchInput);
   addr.appendChild(btnDeleteSelected);
   el.appendChild(addr);
@@ -1211,7 +1369,7 @@ function renderPane(paneId) {
   setupMarqueeSelection(wrap, paneId, tab, sorted);
 
   const table = document.createElement('table');
-  table.className = 'file-table';
+  table.className = `file-table view-${tab.viewMode}`;
 
   // thead
   const thead = document.createElement('thead');
@@ -1236,6 +1394,7 @@ function renderPane(paneId) {
   [
     { col: 'name', label: 'ファイル名', resizeVar: '--col-size-w' },
     { col: 'size',  label: 'サイズ', resizeVar: '--col-size-w' },
+    { col: 'type', label: '種類', resizeVar: '--col-type-w' },
     { col: 'mtime', label: '更新日時', resizeVar: '--col-mtime-w' },
   ].forEach(({ col, label, resizeVar }) => {
     const th = document.createElement('th');
@@ -1306,7 +1465,7 @@ function renderPane(paneId) {
     tdName.className = 'col-name';
     const icon = document.createElement('span');
     icon.className = 'file-icon';
-    icon.textContent = iconOf(entry);
+    applyNativeIcon(icon, entry, tab.viewMode);
     const name = document.createElement('span');
     name.className = 'file-name-text';
     name.textContent = entry.name;
@@ -1315,6 +1474,10 @@ function renderPane(paneId) {
     nameCell.className = 'file-name-cell';
     nameCell.append(icon, name);
     tdName.appendChild(nameCell);
+
+    const tdType = document.createElement('td');
+    tdType.className = 'col-type';
+    tdType.textContent = typeOf(entry);
 
     // サイズ
     const tdSize = document.createElement('td');
@@ -1329,6 +1492,7 @@ function renderPane(paneId) {
     tr.appendChild(tdSelect);
     tr.appendChild(tdName);
     tr.appendChild(tdSize);
+    tr.appendChild(tdType);
     tr.appendChild(tdMtime);
 
     // クリック
@@ -1396,6 +1560,13 @@ function renderPane(paneId) {
   });
 
   el.appendChild(wrap);
+  const status = document.createElement('div');
+  status.className = 'pane-status';
+  const selected = selectedEntries(tab);
+  const selectedBytes = selected.reduce((sum, entry) => sum + (entry.isDir ? 0 : entry.size || 0), 0);
+  status.textContent = `${sorted.length}${tab.searchQuery ? ` / ${tab.entries.length}` : ''}項目` +
+    (selected.length ? ` ｜ ${selected.length}項目選択${selectedBytes ? ` (${formatSize(selectedBytes)})` : ''}` : '');
+  el.appendChild(status);
   wrap.scrollTop = tab.scrollTop || 0;
   updateSelectionControls(paneId, tab);
 
@@ -1551,26 +1722,49 @@ async function showPreview(entry) {
     next = message('読み込み失敗');
   }
   if (request !== previewRequest) return;
-  contentEl.replaceChildren(next);
+  const wrapper = document.createElement('div');
+  wrapper.className = 'preview-wrapper';
+  const details = document.createElement('dl');
+  details.className = 'preview-details';
+  const properties = [
+    ['種類', typeOf(entry)],
+    ['サイズ', entry.isDir ? '—' : formatSize(entry.size)],
+    ['更新日時', formatDate(entry.mtime) || '—'],
+    ['場所', entry.fullPath],
+  ];
+  properties.forEach(([label, value]) => {
+    const dt = document.createElement('dt');
+    const dd = document.createElement('dd');
+    dt.textContent = label;
+    dd.textContent = value;
+    dd.title = value;
+    details.append(dt, dd);
+  });
+  const body = document.createElement('div');
+  body.className = 'preview-body';
+  body.appendChild(next);
+  wrapper.append(details, body);
+  contentEl.replaceChildren(wrapper);
   titleEl.textContent = entry.name;
 }
 
 function setupPreviewToggle() {
   document.getElementById('preview-close').addEventListener('click', () => togglePreview());
   document.getElementById('preview-toggle-btn').addEventListener('click', () => togglePreview());
+  applyPreviewState();
+}
+
+function applyPreviewState() {
+  const panel = document.getElementById('preview-panel');
+  const toggleBtn = document.getElementById('preview-toggle-btn');
+  panel.classList.toggle('hidden', !previewOpen);
+  toggleBtn.classList.toggle('visible', !previewOpen);
 }
 
 function togglePreview() {
   previewOpen = !previewOpen;
-  const panel   = document.getElementById('preview-panel');
-  const toggleBtn = document.getElementById('preview-toggle-btn');
-  if (previewOpen) {
-    panel.classList.remove('hidden');
-    toggleBtn.classList.remove('visible');
-  } else {
-    panel.classList.add('hidden');
-    toggleBtn.classList.add('visible');
-  }
+  localStorage.setItem('previewOpen', String(previewOpen));
+  applyPreviewState();
 }
 
 // ── キーボードショートカット ──────────────────────
@@ -1585,11 +1779,18 @@ function onKeyDown(e) {
   const key = e.key.toLowerCase();
   const entries = visibleEntries(tab);
   if (e.key === 'F5') { e.preventDefault(); refreshPane(activePaneId); return; }
-  if (e.ctrlKey && key === 'l') {
+  if ((e.ctrlKey && key === 'l') || (e.altKey && key === 'd')) {
     e.preventDefault();
     const address = document.querySelector(`#pane-${activePaneId} .addr-input`);
     const breadcrumb = document.querySelector(`#pane-${activePaneId} .addr-breadcrumb`);
     if (address) { breadcrumb.style.display = 'none'; address.style.display = ''; address.focus(); address.select(); }
+    return;
+  }
+  if (e.ctrlKey && key === 'e') {
+    e.preventDefault();
+    const search = document.querySelector(`#pane-${activePaneId} .pane-search`);
+    search?.focus();
+    search?.select();
     return;
   }
   if (e.key === 'Backspace' && !e.ctrlKey && !e.altKey && !e.shiftKey) {

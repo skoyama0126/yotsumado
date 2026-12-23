@@ -41,6 +41,8 @@ ipcMain.handle('read-image', async () => {
   await new Promise(resolve => setTimeout(resolve, 200));
   return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=';
 });
+ipcMain.handle('get-file-icon', () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=');
+ipcMain.handle('resolve-path', (_, value) => value.replace(/^"|"$/g, ''));
 for (const channel of ['copy-path', 'move-path', 'rename-path']) {
   ipcMain.handle(channel, (_, ...args) => { calls.push([channel, ...args]); return { ok: true }; });
 }
@@ -74,7 +76,8 @@ app.whenReady().then(async () => {
       const textRow = document.querySelectorAll('#pane-0 tbody tr')[110];
       textRow.click();
       await wait();
-      check(document.querySelector('#preview-content').textContent === 'preview works', 'text preview missing');
+      check(document.querySelector('#preview-content').textContent.includes('preview works'), 'text preview missing');
+      check(document.querySelector('#preview-content').textContent.includes('場所'), 'preview details missing');
       const sidebar = document.querySelector('#sidebar').getBoundingClientRect();
       const preview = document.querySelector('#preview-panel').getBoundingClientRect();
       check(preview.left >= sidebar.left && preview.right <= sidebar.right && Math.abs(preview.bottom - sidebar.bottom) < 2, 'preview is not at sidebar bottom');
@@ -115,6 +118,7 @@ app.whenReady().then(async () => {
       check(document.querySelector('#preview-content img').naturalWidth === 1, 'image preview blocked');
       check(title.textContent === 'pixel.png', 'image and title did not update together');
       check(Math.abs(panel.getBoundingClientRect().bottom - sidebar.bottom) < 2, 'image preview is not bottom anchored');
+      check(document.querySelector('.native-file-icon'), 'native file icon missing');
       return 'scroll, double click, sidebar preview, rename, keyboard copy, drag copy/move, image preview';
     })()`);
     if (calls.filter(c => c[0] === 'copy-path').length !== 3 || calls.filter(c => c[0] === 'move-path').length !== 1 ||
@@ -192,7 +196,24 @@ app.whenReady().then(async () => {
       document.querySelector('#input-dialog-ok').click();
       await new Promise(resolve => setTimeout(resolve, 0));
       check(quickAccess[0].label === '仕事用' && document.querySelector('#quick-list').textContent.includes('仕事用'), 'quick access rename failed');
+      quickAccess.push({path:'C:\\\\folder-002',label:'二番目'});
+      renderQuickAccess();
+      const quickItems = document.querySelectorAll('#quick-list li');
+      const quickDrag = new DataTransfer();
+      quickItems[1].dispatchEvent(new DragEvent('dragstart', {dataTransfer:quickDrag,bubbles:true}));
+      quickItems[0].dispatchEvent(new DragEvent('drop', {dataTransfer:quickDrag,bubbles:true,cancelable:true}));
+      check(quickAccess[0].label === '二番目', 'quick access reorder failed');
+      const mode = document.querySelector('#pane-0 .view-mode-select');
+      mode.value = 'list'; mode.dispatchEvent(new Event('change', {bubbles:true}));
+      check(document.querySelector('#pane-0 .file-table').classList.contains('view-list'), 'list view failed');
+      const nextMode = document.querySelector('#pane-0 .view-mode-select');
+      nextMode.value = 'large'; nextMode.dispatchEvent(new Event('change', {bubbles:true}));
+      check(document.querySelector('#pane-0 .file-table').classList.contains('view-large'), 'large icon view failed');
+      const detailsMode = document.querySelector('#pane-0 .view-mode-select');
+      detailsMode.value = 'details'; detailsMode.dispatchEvent(new Event('change', {bubbles:true}));
+      check(document.querySelector('#pane-0 th.col-type') && document.querySelector('#pane-0 td.col-type'), 'type column missing');
       click(1); click(3, {ctrlKey:true});
+      check(document.querySelector('#pane-0 .pane-status').textContent.includes('2項目選択'), 'pane status selection missing');
       window.confirm = () => false;
       document.querySelector('#pane-0 .delete-selected').click();
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -239,6 +260,12 @@ app.whenReady().then(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', {key:'Backspace',bubbles:true}));
       await delay();
       check(panes[0].activeTab.path === before, 'Backspace did not return to previous folder');
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'l',ctrlKey:true,bubbles:true}));
+      const address = document.querySelector('#pane-0 .addr-input');
+      address.value = '"C:\\\\folder-001"';
+      address.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true}));
+      await delay();
+      check(panes[0].activeTab.path === 'C:\\folder-001', 'quoted address path was not resolved');
     })()`);
     if (!calls.some(c => c[0] === 'rename-path' && c[2] === 'inline-renamed.txt') || calls.filter(c => c[0] === 'delete-path').length !== 2) throw Error('Inline rename or editing key isolation failed');
     console.log('PASS: rename click, extension, Enter/Escape, double click, Backspace history and editing key isolation');
@@ -251,7 +278,7 @@ app.whenReady().then(async () => {
         const bounds = pane.querySelector('.file-list-wrap').getBoundingClientRect();
         check(table.getBoundingClientRect().right <= bounds.right + 1, 'long name expanded table');
         const cells = table.querySelectorAll('tbody tr:first-child td');
-        check(cells[3].getBoundingClientRect().right <= bounds.right + 1, 'date column is outside pane');
+        check(cells[4].getBoundingClientRect().right <= bounds.right + 1, 'date column is outside pane');
         const name = cells[1].querySelector('.file-name-text');
         check(name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis', 'long name is not truncated');
         check(name.title.includes('長いファイル名'), 'full filename tooltip missing');
@@ -262,6 +289,12 @@ app.whenReady().then(async () => {
       document.dispatchEvent(new MouseEvent('mousemove', {clientX:75,bubbles:true}));
       document.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
       check(document.querySelector('#pane-0 td.col-name').getBoundingClientRect().width < before, 'name divider did not resize');
+      const divider = document.querySelector('.pane-divider-v');
+      const dividerX = divider.getBoundingClientRect().left;
+      divider.dispatchEvent(new MouseEvent('mousedown', {clientX:dividerX,bubbles:true}));
+      document.dispatchEvent(new MouseEvent('mousemove', {clientX:dividerX + 30,bubbles:true}));
+      document.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+      check(localStorage.getItem('layout:vertical:0'), 'pane split was not persisted');
     })()`);
     console.log('PASS: long filename truncation and column resizing at 900px window width');
     const image = await win.webContents.capturePage();

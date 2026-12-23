@@ -8,6 +8,8 @@ const { transferPath } = require('./file-transfer');
 
 // 改名前の保存先を維持し、クイックアクセス・タブ・テーマの設定を引き継ぐ。
 app.setPath('userData', path.join(app.getPath('appData'), 'myexplorer'));
+const windowStatePath = path.join(app.getPath('userData'), 'window-state.json');
+const fileIconCache = new Map();
 
 // 既定の英語メニューバー（File/Edit/View/Window/Help）は使わない。独自UIで操作するため非表示にする。
 Menu.setApplicationMenu(null);
@@ -17,9 +19,13 @@ if (process.platform === 'win32') {
 }
 
 function createWindow() {
+  let savedBounds = {};
+  try { savedBounds = JSON.parse(fs.readFileSync(windowStatePath, 'utf8')); } catch (_) {}
   const win = new BrowserWindow({
-    width: 1400,
-    height: 900,
+    width: savedBounds.width || 1400,
+    height: savedBounds.height || 900,
+    x: Number.isFinite(savedBounds.x) ? savedBounds.x : undefined,
+    y: Number.isFinite(savedBounds.y) ? savedBounds.y : undefined,
     minWidth: 900,
     minHeight: 600,
     frame: true,
@@ -33,6 +39,11 @@ function createWindow() {
     icon: path.join(__dirname, '../../build/icon.ico'),
   });
   win.removeMenu();
+  if (savedBounds.maximized) win.maximize();
+  win.on('close', () => {
+    const bounds = win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+    try { fs.writeFileSync(windowStatePath, JSON.stringify({ ...bounds, maximized: win.isMaximized() })); } catch (_) {}
+  });
 
   win.loadFile(path.join(__dirname, '../renderer/index.html'));
 }
@@ -184,6 +195,27 @@ ipcMain.handle('read-image', async (_, filePath) => {
   } catch (err) {
     return { error: err.message };
   }
+});
+
+ipcMain.handle('get-file-icon', async (_, filePath, size = 'small') => {
+  try {
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw new Error('パスが不正です');
+    const stat = fs.statSync(filePath);
+    const extension = path.extname(filePath).toLowerCase();
+    const cacheKey = `${size}:${stat.isDirectory() ? '<folder>' : ['.exe', '.lnk', '.ico'].includes(extension) ? filePath : extension || '<file>'}`;
+    if (!fileIconCache.has(cacheKey)) {
+      const icon = await app.getFileIcon(filePath, { size: size === 'large' ? 'large' : 'small' });
+      fileIconCache.set(cacheKey, icon.toDataURL());
+    }
+    return fileIconCache.get(cacheKey);
+  } catch (_) { return null; }
+});
+
+ipcMain.handle('resolve-path', (_, input) => {
+  if (typeof input !== 'string') return null;
+  const unquoted = input.trim().replace(/^(["'])(.*)\1$/, '$2');
+  const expanded = unquoted.replace(/%([^%]+)%/g, (match, name) => process.env[name] || process.env[name.toUpperCase()] || match);
+  return path.resolve(expanded);
 });
 
 // コピー（ファイル・フォルダ再帰対応）
