@@ -28,3 +28,40 @@ test('copy/move round trip, collision and self/descendant protection', async () 
     await assert.rejects(fs.stat(source), { code: 'ENOENT' });
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('conflict choices, progress and cancellation', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'yotsumado-conflict-'));
+  const sourceDir = path.join(root, 'source');
+  const destinationDir = path.join(root, 'destination');
+  await fs.mkdir(sourceDir);
+  await fs.mkdir(destinationDir);
+  const source = path.join(sourceDir, 'sample.txt');
+  await fs.writeFile(source, 'new content');
+  await fs.writeFile(path.join(destinationDir, 'sample.txt'), 'old content');
+
+  const skipped = await transferPath(source, destinationDir, false, { conflict: 'skip' });
+  assert.equal(skipped.skipped, true);
+  assert.equal(await fs.readFile(path.join(destinationDir, 'sample.txt'), 'utf8'), 'old content');
+
+  const renamed = await transferPath(source, destinationDir, false, { conflict: 'rename' });
+  assert.equal(path.basename(renamed.destination), 'sample (2).txt');
+  assert.equal(await fs.readFile(renamed.destination, 'utf8'), 'new content');
+
+  const progress = [];
+  await transferPath(source, destinationDir, false, { conflict: 'overwrite', onProgress: value => progress.push(value) });
+  assert.equal(await fs.readFile(path.join(destinationDir, 'sample.txt'), 'utf8'), 'new content');
+  assert.equal(progress.at(-1).completedBytes, progress.at(-1).totalBytes);
+
+  const cancelSource = path.join(sourceDir, 'cancel.bin');
+  await fs.writeFile(cancelSource, Buffer.alloc(1024 * 1024));
+  let canceled = false;
+  await assert.rejects(
+    transferPath(cancelSource, destinationDir, false, {
+      isCancelled: () => canceled,
+      onProgress: value => { if (value.completedBytes > 0) canceled = true; },
+    }),
+    error => error.code === 'ECANCELED',
+  );
+  await assert.rejects(fs.access(path.join(destinationDir, 'cancel.bin')));
+  await fs.rm(root, { recursive: true, force: true });
+});

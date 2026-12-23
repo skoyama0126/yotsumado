@@ -331,6 +331,18 @@ textarea,
 }
 .addr-bar .delete-selected:not(:disabled):hover { background: #d52b43; color: #fff; }
 
+.pane-search {
+  width: clamp(72px, 20%, 150px);
+  min-width: 60px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+}
+.pane-search:focus { outline: none; border-color: var(--accent); }
+
 .addr-input {
   flex: 1;
   background: var(--bg);
@@ -622,6 +634,59 @@ textarea,
 #input-dialog-ok { background: var(--accent); color: #fff; border-color: transparent; }
 #input-dialog-ok:hover { opacity: .85; }
 #input-dialog-cancel:hover { background: var(--bg3); }
+
+#choice-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10001;
+  background: rgba(0,0,0,.45);
+  align-items: center;
+  justify-content: center;
+}
+#choice-dialog {
+  width: min(440px, calc(100vw - 40px));
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg3);
+  color: var(--text);
+  box-shadow: 0 8px 32px rgba(0,0,0,.5);
+}
+#choice-dialog-message { margin-bottom: 16px; white-space: pre-wrap; }
+#choice-dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+#choice-dialog-buttons button {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg2);
+  color: var(--text);
+  cursor: pointer;
+}
+
+#transfer-panel {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 10002;
+  width: 300px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg3);
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0,0,0,.45);
+  align-items: center;
+  gap: 8px;
+}
+#transfer-status { flex: 1; min-width: 0; font-size: 11px; }
+#transfer-progress { width: 100px; }
+#transfer-cancel {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg2);
+  color: var(--text);
+  cursor: pointer;
+}
 
 /* Empty state */
 .empty-state {

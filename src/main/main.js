@@ -42,6 +42,9 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 
 // Windows Shellのメニューを別プロセスで表示する（7-Zipなどの拡張にも対応）。
 let shellMenuRunning = false;
+const transferOperations = new Map();
+const directoryWatchers = new Map();
+const watchedSenders = new Set();
 function clipboardHelper(mode, target = '.') {
   const helper = app.isPackaged
     ? path.join(process.resourcesPath, 'native', 'Yotsumado.ShellMenu.exe')
@@ -201,6 +204,67 @@ ipcMain.handle('move-path', async (_, srcPath, destDir) => {
   } catch (err) {
     return { error: err.message };
   }
+});
+
+ipcMain.handle('transfer-path', async (event, request) => {
+  const id = request?.id;
+  if (typeof id !== 'string' || !id) return { error: '操作IDが不正です' };
+  const operation = { canceled: false };
+  transferOperations.set(id, operation);
+  try {
+    const result = await transferPath(request.source, request.destinationDirectory, !!request.move, {
+      conflict: request.conflict || 'error',
+      isCancelled: () => operation.canceled,
+      onProgress: progress => {
+        if (!event.sender.isDestroyed()) event.sender.send('transfer-progress', { id, ...progress });
+      },
+    });
+    return { ok: true, ...result };
+  } catch (error) {
+    return { error: error.message, code: error.code, destination: error.destination };
+  } finally {
+    transferOperations.delete(id);
+  }
+});
+
+ipcMain.on('cancel-transfer', (_, id) => {
+  const operation = transferOperations.get(id);
+  if (operation) operation.canceled = true;
+});
+
+function closeDirectoryWatchers(senderId) {
+  const watchers = directoryWatchers.get(senderId) || [];
+  watchers.forEach(watcher => watcher.close());
+  directoryWatchers.delete(senderId);
+}
+
+ipcMain.handle('watch-directories', (event, directories) => {
+  const sender = event.sender;
+  closeDirectoryWatchers(sender.id);
+  const watchers = [];
+  for (const directory of new Set(Array.isArray(directories) ? directories : [])) {
+    if (typeof directory !== 'string' || !path.isAbsolute(directory) || !fs.existsSync(directory)) continue;
+    try {
+      let timer = null;
+      const watcher = fs.watch(directory, { persistent: false }, () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (!sender.isDestroyed()) sender.send('directory-changed', directory);
+        }, 150);
+      });
+      watcher.on('error', () => {});
+      watchers.push(watcher);
+    } catch (_) {}
+  }
+  directoryWatchers.set(sender.id, watchers);
+  if (!watchedSenders.has(sender.id)) {
+    watchedSenders.add(sender.id);
+    sender.once('destroyed', () => {
+      closeDirectoryWatchers(sender.id);
+      watchedSenders.delete(sender.id);
+    });
+  }
+  return { ok: true, count: watchers.length };
 });
 
 // 削除（ゴミ箱へ）

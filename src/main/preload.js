@@ -14,6 +14,19 @@ contextBridge.exposeInMainWorld('api', {
   readImage:     (p) => ipcRenderer.invoke('read-image', p),
   copyPath:      (src, destDir) => ipcRenderer.invoke('copy-path', src, destDir),
   movePath:      (src, destDir) => ipcRenderer.invoke('move-path', src, destDir),
+  transferPath: request => ipcRenderer.invoke('transfer-path', request),
+  cancelTransfer: id => ipcRenderer.send('cancel-transfer', id),
+  onTransferProgress: callback => {
+    const listener = (_, progress) => callback(progress);
+    ipcRenderer.on('transfer-progress', listener);
+    return () => ipcRenderer.removeListener('transfer-progress', listener);
+  },
+  watchDirectories: paths => ipcRenderer.invoke('watch-directories', paths),
+  onDirectoryChanged: callback => {
+    const listener = (_, changedPath) => callback(changedPath);
+    ipcRenderer.on('directory-changed', listener);
+    return () => ipcRenderer.removeListener('directory-changed', listener);
+  },
   deletePath:    (p) => ipcRenderer.invoke('delete-path', p),
   pickExePath:   () => ipcRenderer.invoke('pick-exe-path'),
   runExe:        (exePath, args) => ipcRenderer.invoke('run-exe', exePath, args),

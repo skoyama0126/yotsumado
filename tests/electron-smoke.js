@@ -6,6 +6,7 @@ const path = require('path');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yotsumado-ui-'));
 app.setPath('userData', root);
 const calls = [];
+const transferRequests = [];
 ipcMain.handle('delete-path', (_, file) => {
   calls.push(['delete-path', file]);
   return file.endsWith('folder-003') ? { error: 'test permission error' } : { ok: true };
@@ -13,6 +14,18 @@ ipcMain.handle('delete-path', (_, file) => {
 let fileClipboard = { paths: [], cut: false };
 ipcMain.handle('write-file-clipboard', (_, file, cut) => { fileClipboard = { paths: [file], cut }; return { ok: true }; });
 ipcMain.handle('read-file-clipboard', () => fileClipboard);
+ipcMain.handle('watch-directories', () => ({ ok: true }));
+ipcMain.handle('transfer-path', (event, request) => {
+  transferRequests.push(request);
+  if (request.source.endsWith('conflict.txt') && request.conflict === 'error') {
+    return { error: '同じ名前のファイルまたはフォルダが既にあります', code: 'EEXIST' };
+  }
+  calls.push([request.move ? 'move-path' : 'copy-path', request.source, request.destinationDirectory]);
+  event.sender.send('transfer-progress', {
+    id: request.id, totalBytes: 12, completedBytes: 12, totalItems: 1, completedItems: 1,
+  });
+  return { ok: true, destination: path.join(request.destinationDirectory, path.basename(request.source)) };
+});
 const entries = Array.from({ length: 110 }, (_, i) => ({
   name: `folder-${String(i).padStart(3, '0')}`, fullPath: `C:\\folder-${String(i).padStart(3, '0')}`,
   isDir: true, size: null, mtime: 0,
@@ -21,7 +34,8 @@ entries.push({ name: 'sample.txt', fullPath: 'C:\\sample.txt', isDir: false, siz
 entries[0].name += '-長いファイル名'.repeat(45);
 ipcMain.handle('get-special-paths', () => ({}));
 ipcMain.handle('get-drives', () => []);
-ipcMain.handle('read-dir', () => entries);
+let readDirCalls = 0;
+ipcMain.handle('read-dir', () => { readDirCalls++; return entries; });
 ipcMain.handle('read-text', () => 'preview works');
 ipcMain.handle('read-image', async () => {
   await new Promise(resolve => setTimeout(resolve, 200));
@@ -82,6 +96,12 @@ app.whenReady().then(async () => {
       document.querySelectorAll('#pane-0 tbody tr')[110].dispatchEvent(new DragEvent('dragstart', {dataTransfer:drag,bubbles:true}));
       document.querySelector('#pane-3 .file-list-wrap').dispatchEvent(new DragEvent('drop', {dataTransfer:drag,bubbles:true,cancelable:true,shiftKey:true}));
       await wait();
+      const conflictTransfer = transferWithUi('C:\\conflict.txt', 'C:\\', false);
+      await wait();
+      check(document.querySelector('#choice-dialog-overlay').style.display === 'flex', 'conflict choices were not shown');
+      document.querySelectorAll('#choice-dialog-buttons button')[1].click();
+      const conflictResult = await conflictTransfer;
+      check(conflictResult.ok, 'renamed conflict transfer failed');
       const panel = document.querySelector('#preview-panel');
       const title = document.querySelector('#preview-title');
       const previousTop = panel.getBoundingClientRect().top;
@@ -97,8 +117,15 @@ app.whenReady().then(async () => {
       check(Math.abs(panel.getBoundingClientRect().bottom - sidebar.bottom) < 2, 'image preview is not bottom anchored');
       return 'scroll, double click, sidebar preview, rename, keyboard copy, drag copy/move, image preview';
     })()`);
-    if (calls.filter(c => c[0] === 'copy-path').length !== 2 || calls.filter(c => c[0] === 'move-path').length !== 1 ||
+    if (calls.filter(c => c[0] === 'copy-path').length !== 3 || calls.filter(c => c[0] === 'move-path').length !== 1 ||
         !calls.some(c => c[0] === 'rename-path' && c[2] === 'renamed.md')) throw Error('Incorrect IPC calls: ' + JSON.stringify(calls));
+    if (!transferRequests.some(request => request.source.endsWith('conflict.txt') && request.conflict === 'rename')) {
+      throw Error('Conflict rename choice was not sent');
+    }
+    const readsBeforeWatchEvent = readDirCalls;
+    win.webContents.send('directory-changed', 'C:\\');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    if (readDirCalls <= readsBeforeWatchEvent) throw Error('Directory watch event did not refresh panes');
     await win.webContents.executeJavaScript(`(async () => {
       const check = (v, m) => { if (!v) throw Error(m); };
       const rows = () => document.querySelectorAll('#pane-0 tbody tr');
@@ -142,6 +169,29 @@ app.whenReady().then(async () => {
       check(selectedEntries(tab).length === tab.entries.length, 'select all failed');
       document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
       check(selectedEntries(tab).length === 0, 'clear selection failed');
+      const search = document.querySelector('#pane-0 .pane-search');
+      search.value = 'sample';
+      search.dispatchEvent(new Event('input', {bubbles:true}));
+      check(rows().length === 1 && rows()[0].textContent.includes('sample.txt'), 'pane search failed');
+      document.querySelector('#pane-0 .pane-search').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
+      check(rows().length === tab.entries.length && tab.searchQuery === '', 'search clear failed');
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'End',bubbles:true}));
+      check(tab.selectedIdx === tab.entries.length - 1 && selectedEntry(tab).name === 'sample.txt', 'End keyboard selection failed');
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'Home',bubbles:true}));
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown',shiftKey:true,bubbles:true}));
+      check(selectedEntries(tab).length === 2, 'keyboard range selection failed');
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
+      localStorage.setItem('quickAccess', JSON.stringify(['C:\\\\folder-001']));
+      quickAccess = loadQuickAccess();
+      check(quickAccess[0].path === 'C:\\\\folder-001' && quickAccess[0].label === '', 'quick access migration failed');
+      renderQuickAccess();
+      document.querySelector('#quick-list li').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}));
+      document.querySelector('#ctx-menu .ctx-item').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      document.querySelector('#input-dialog-field').value = '仕事用';
+      document.querySelector('#input-dialog-ok').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      check(quickAccess[0].label === '仕事用' && document.querySelector('#quick-list').textContent.includes('仕事用'), 'quick access rename failed');
       click(1); click(3, {ctrlKey:true});
       window.confirm = () => false;
       document.querySelector('#pane-0 .delete-selected').click();
