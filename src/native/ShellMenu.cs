@@ -80,6 +80,14 @@ internal sealed class ShellMenu : Form
         }
     }
 
+    protected override void OnDeactivate(EventArgs e)
+    {
+        // The popup belongs to this hidden helper process. When the user clicks
+        // back in Yotsumado, explicitly end the native menu's modal loop.
+        EndMenu();
+        base.OnDeactivate(e);
+    }
+
     private void ShowMenu(string target, bool background)
     {
         IntPtr pidl = IntPtr.Zero;
@@ -121,6 +129,7 @@ internal sealed class ShellMenu : Form
             SetForegroundWindow(Handle);
             Point point = Cursor.Position;
             uint command = TrackPopupMenuEx(hmenu, 0x100 | 0x2, point.X, point.Y, Handle, IntPtr.Zero);
+            PostMessage(Handle, 0, IntPtr.Zero, IntPtr.Zero);
             if (command == RenameCommand)
             {
                 Console.WriteLine("rename");
@@ -261,6 +270,8 @@ internal sealed class ShellMenu : Form
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool AppendMenu(IntPtr menu, uint flags, UIntPtr id, string text);
     [DllImport("user32.dll")] private static extern uint TrackPopupMenuEx(IntPtr menu, uint flags, int x, int y, IntPtr hwnd, IntPtr parameters);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool EndMenu();
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowProc callback, IntPtr data);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);

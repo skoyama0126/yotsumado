@@ -13,7 +13,18 @@ const SPECIAL_DIRS = { downloads: null, desktop: null };
 
 // ── 状態 ──────────────────────────────────────────────
 let specialPaths = {};
-let quickAccess  = JSON.parse(localStorage.getItem('quickAccess') || '[]');
+function loadQuickAccess() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('quickAccess') || '[]');
+    if (!Array.isArray(saved)) return [];
+    return saved.filter(item => typeof item === 'string' || item?.path).map(item =>
+      typeof item === 'string' ? { path: item, label: '' } : { path: item.path, label: item.label || '' });
+  } catch (_) { return []; }
+}
+let quickAccess  = loadQuickAccess();
+function saveQuickAccess() {
+  localStorage.setItem('quickAccess', JSON.stringify(quickAccess));
+}
 let activePaneId = 0;
 let previewOpen  = true;
 let previewRequest = 0;
@@ -27,6 +38,8 @@ function cancelRenameClick() {
 let toolPaths    = JSON.parse(localStorage.getItem('toolPaths') || '{}'); // 外部ツールのexeパス（サクラエディタ等）
 let clipboardItem = null; // { path, cut }
 let clipboardWrite = Promise.resolve();
+let activeTransferId = null;
+let directoryRefreshTimer = null;
 function copyEntry(entry, cut) {
   clipboardItem = { path: entry.fullPath, cut };
   clipboardWrite = window.api.writeFileClipboard(entry.fullPath, cut).then(result => {
@@ -61,6 +74,7 @@ class Pane {
       selectedIdx: -1,
       selectedPaths: new Set(),
       selectionAnchor: null,
+      searchQuery: '',
     };
     this.tabs.push(tab);
     this.activeTabId = tab.id;
@@ -141,15 +155,22 @@ window.addEventListener('DOMContentLoaded', async () => {
   renderAllPanes();
   setupPreviewToggle();
   setupContextMenu();
+  setupTransferPanel();
   document.addEventListener('click', closeCtxMenu);
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('mousedown', cancelRenameClick, true);
   window.addEventListener('beforeunload', savePaneState);
+  window.api.onTransferProgress(updateTransferProgress);
+  window.api.onDirectoryChanged(changedPath => {
+    clearTimeout(directoryRefreshTimer);
+    directoryRefreshTimer = setTimeout(() => refreshChangedDirectory(changedPath), 180);
+  });
 
   // 各ペイン初期ロード
   for (const pane of panes) {
     await navigateTo(pane.id, pane.activeTab.path, false);
   }
+  syncDirectoryWatchers();
 });
 
 // ── ユーティリティ ──────────────────────────────────
@@ -222,6 +243,12 @@ function sortEntries(entries, col, dir) {
   });
 }
 
+function visibleEntries(tab) {
+  const sorted = sortEntries(tab.entries, tab.sortCol, tab.sortDir);
+  const query = (tab.searchQuery || '').trim().toLocaleLowerCase();
+  return query ? sorted.filter(entry => entry.name.toLocaleLowerCase().includes(query)) : sorted;
+}
+
 // ── ナビゲーション ──────────────────────────────────
 async function navigateTo(paneId, newPath, pushHistory = true) {
   cancelRenameClick();
@@ -233,7 +260,7 @@ async function navigateTo(paneId, newPath, pushHistory = true) {
     return;
   }
 
-  if (tab.path !== newPath) tab.scrollTop = 0;
+  if (tab.path !== newPath) { tab.scrollTop = 0; tab.searchQuery = ''; }
   tab.path = newPath;
   tab.label = labelOf(newPath);
 
@@ -255,6 +282,7 @@ async function navigateTo(paneId, newPath, pushHistory = true) {
   tab.selectionAnchor = null;
   autoFitUnlockedColumns();
   renderPane(paneId);
+  syncDirectoryWatchers();
 }
 
 async function goBack(paneId) {
@@ -272,7 +300,34 @@ async function goForward(paneId) {
 }
 
 async function refreshPane(paneId) {
-  await navigateTo(paneId, panes[paneId].activeTab.path, false);
+  const tab = panes[paneId].activeTab;
+  await reloadTab(paneId, tab);
+}
+
+async function reloadTab(paneId, tab) {
+  const result = await window.api.readDir(tab.path);
+  if (result?.error) return;
+  tab.entries = result || [];
+  const paths = new Set(tab.entries.map(entry => entry.fullPath));
+  tab.selectedPaths = new Set([...tab.selectedPaths].filter(item => paths.has(item)));
+  const entries = visibleEntries(tab);
+  tab.selectedIdx = Math.min(tab.selectedIdx, entries.length - 1);
+  if (panes[paneId].activeTab === tab) renderPane(paneId);
+}
+
+function syncDirectoryWatchers() {
+  const paths = panes.map(pane => pane.activeTab?.path).filter(Boolean);
+  window.api.watchDirectories(paths).catch(() => {});
+}
+
+async function refreshChangedDirectory(changedPath) {
+  const jobs = [];
+  panes.forEach((pane, paneId) => {
+    pane.tabs.forEach(tab => {
+      if (tab.path.toLocaleLowerCase() === changedPath.toLocaleLowerCase()) jobs.push(reloadTab(paneId, tab));
+    });
+  });
+  await Promise.all(jobs);
 }
 
 async function pasteInto(paneId, destDir) {
@@ -280,15 +335,79 @@ async function pasteInto(paneId, destDir) {
   const clipboard = await window.api.readFileClipboard();
   if (clipboard.error) { alert(`クリップボードを取得できませんでした: ${clipboard.error}`); return; }
   for (const source of clipboard.paths) {
-    const res = clipboard.cut ? await window.api.movePath(source, destDir) : await window.api.copyPath(source, destDir);
-    if (res && res.error) { alert(`貼り付けに失敗しました: ${res.error}`); break; }
+    const result = await transferWithUi(source, destDir, clipboard.cut);
+    if (result?.error && result.code !== 'ECANCELED') { alert(`貼り付けに失敗しました: ${result.error}`); break; }
+    if (result?.code === 'ECANCELED') break;
   }
   if (clipboard.cut) clipboardItem = null;
   await Promise.all(panes.map(pane => refreshPane(pane.id)));
 }
 
+function setupTransferPanel() {
+  document.getElementById('transfer-cancel').addEventListener('click', () => {
+    if (activeTransferId) window.api.cancelTransfer(activeTransferId);
+  });
+}
+
+function updateTransferProgress(progress) {
+  if (progress.id !== activeTransferId) return;
+  const panel = document.getElementById('transfer-panel');
+  const bar = document.getElementById('transfer-progress');
+  const label = document.getElementById('transfer-status');
+  panel.style.display = 'flex';
+  const percent = progress.totalBytes > 0
+    ? Math.min(100, Math.round(progress.completedBytes / progress.totalBytes * 100))
+    : Math.min(100, Math.round(progress.completedItems / Math.max(progress.totalItems, 1) * 100));
+  bar.value = percent;
+  label.textContent = `${percent}% — ${progress.completedItems}/${progress.totalItems}項目`;
+}
+
+function showChoiceDialog(message, choices) {
+  return new Promise(resolve => {
+    const overlay = document.getElementById('choice-dialog-overlay');
+    const messageEl = document.getElementById('choice-dialog-message');
+    const buttons = document.getElementById('choice-dialog-buttons');
+    messageEl.textContent = message;
+    buttons.replaceChildren();
+    const finish = value => { overlay.style.display = 'none'; resolve(value); };
+    choices.forEach(choice => {
+      const button = document.createElement('button');
+      button.textContent = choice.label;
+      button.addEventListener('click', () => finish(choice.value));
+      buttons.appendChild(button);
+    });
+    overlay.style.display = 'flex';
+  });
+}
+
+async function transferWithUi(source, destinationDirectory, move) {
+  let conflict = 'error';
+  for (;;) {
+    const id = `transfer-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    activeTransferId = id;
+    const panel = document.getElementById('transfer-panel');
+    document.getElementById('transfer-progress').value = 0;
+    document.getElementById('transfer-status').textContent = move ? '移動を準備中…' : 'コピーを準備中…';
+    panel.style.display = 'flex';
+    const result = await window.api.transferPath({ id, source, destinationDirectory, move, conflict });
+    if (activeTransferId === id) {
+      activeTransferId = null;
+      panel.style.display = 'none';
+    }
+    if (result.code !== 'EEXIST') return result;
+    conflict = await showChoiceDialog(
+      `「${source.split(/[/\\]/).pop()}」はコピー先に既にあります。`,
+      [
+        { label: '上書き', value: 'overwrite' },
+        { label: '別名で保存', value: 'rename' },
+        { label: 'スキップ', value: 'skip' },
+      ],
+    );
+  }
+}
+
 function updateSelection(paneId, tab) {
-  const entries = sortEntries(tab.entries, tab.sortCol, tab.sortDir);
+  const entries = visibleEntries(tab);
   document.querySelectorAll(`#pane-${paneId} tbody tr`).forEach((row, i) => {
     const selected = tab.selectedPaths.has(entries[i].fullPath);
     row.classList.toggle('selected', selected);
@@ -303,10 +422,12 @@ function updateSelectionControls(paneId, tab) {
   const pane = document.getElementById(`pane-${paneId}`);
   if (!pane) return;
   const count = selectedEntries(tab).length;
+  const visible = visibleEntries(tab);
+  const selectedVisible = visible.filter(entry => tab.selectedPaths.has(entry.fullPath)).length;
   const selectAll = pane.querySelector('.select-all');
   if (selectAll) {
-    selectAll.checked = tab.entries.length > 0 && count === tab.entries.length;
-    selectAll.indeterminate = count > 0 && count < tab.entries.length;
+    selectAll.checked = visible.length > 0 && selectedVisible === visible.length;
+    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
   }
   const deleteButton = pane.querySelector('.delete-selected');
   if (deleteButton) {
@@ -322,7 +443,8 @@ function selectedEntries(tab) {
 
 function selectEntry(paneId, tab, index, modifiers = {}) {
   setActivePane(paneId);
-  const entries = sortEntries(tab.entries, tab.sortCol, tab.sortDir);
+  const entries = visibleEntries(tab);
+  if (!entries[index]) return;
   const target = entries[index].fullPath;
   const anchor = entries.findIndex(entry => entry.fullPath === tab.selectionAnchor);
   if (modifiers.shiftKey && anchor >= 0) {
@@ -338,6 +460,7 @@ function selectEntry(paneId, tab, index, modifiers = {}) {
   }
   tab.selectedIdx = index;
   updateSelection(paneId, tab);
+  document.querySelectorAll(`#pane-${paneId} tbody tr`)[index]?.scrollIntoView({ block: 'nearest' });
 }
 
 function setupMarqueeSelection(wrap, paneId, tab, sorted) {
@@ -356,12 +479,17 @@ function setupMarqueeSelection(wrap, paneId, tab, sorted) {
     const startX = event.clientX;
     const startY = event.clientY;
     const baseSelection = event.ctrlKey ? new Set(tab.selectedPaths) : new Set();
+    const draggedSelection = new Set(baseSelection);
     let marquee = null;
     let dragging = false;
+    let autoScrollTimer = null;
+    let autoScrollDirection = 0;
+    let lastPointer = null;
     marqueePointerDown = true;
     event.preventDefault();
 
     const updateMarquee = moveEvent => {
+      lastPointer = { clientX: moveEvent.clientX, clientY: moveEvent.clientY };
       if (!dragging && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
       if (!dragging) {
         dragging = true;
@@ -374,6 +502,18 @@ function setupMarqueeSelection(wrap, paneId, tab, sorted) {
       const top = Math.min(startY, moveEvent.clientY);
       const right = Math.max(startX, moveEvent.clientX);
       const bottom = Math.max(startY, moveEvent.clientY);
+      const wrapBounds = wrap.getBoundingClientRect();
+      autoScrollDirection = moveEvent.clientY < wrapBounds.top + 28 ? -1
+        : moveEvent.clientY > wrapBounds.bottom - 28 ? 1 : 0;
+      if (autoScrollDirection && !autoScrollTimer) {
+        autoScrollTimer = setInterval(() => {
+          wrap.scrollTop += autoScrollDirection * 20;
+          if (lastPointer) updateMarquee({ ...lastPointer, preventDefault() {} });
+        }, 50);
+      } else if (!autoScrollDirection && autoScrollTimer) {
+        clearInterval(autoScrollTimer);
+        autoScrollTimer = null;
+      }
       Object.assign(marquee.style, {
         left: `${left}px`,
         top: `${top}px`,
@@ -381,14 +521,13 @@ function setupMarqueeSelection(wrap, paneId, tab, sorted) {
         height: `${bottom - top}px`,
       });
 
-      const nextSelection = new Set(baseSelection);
       wrap.querySelectorAll('tbody tr').forEach((row, index) => {
         const bounds = row.getBoundingClientRect();
         if (bounds.right >= left && bounds.left <= right && bounds.bottom >= top && bounds.top <= bottom) {
-          nextSelection.add(sorted[index].fullPath);
+          draggedSelection.add(sorted[index].fullPath);
         }
       });
-      tab.selectedPaths = nextSelection;
+      tab.selectedPaths = new Set(draggedSelection);
       tab.selectionAnchor = selectedEntries(tab)[0]?.fullPath || null;
       updateSelection(paneId, tab);
       moveEvent.preventDefault();
@@ -397,6 +536,7 @@ function setupMarqueeSelection(wrap, paneId, tab, sorted) {
     const finishMarquee = () => {
       document.removeEventListener('mousemove', updateMarquee);
       document.removeEventListener('mouseup', finishMarquee);
+      clearInterval(autoScrollTimer);
       marqueePointerDown = false;
       marquee?.remove();
       if (!dragging && !startRow && !event.ctrlKey) {
@@ -488,10 +628,8 @@ function setupFileDrop(element, paneId, destination) {
     const source = draggedEntry;
     draggedEntry = null;
     document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
-    const result = event.shiftKey
-      ? await window.api.movePath(source.fullPath, destination)
-      : await window.api.copyPath(source.fullPath, destination);
-    if (result.error) alert(`操作に失敗しました: ${result.error}`);
+    const result = await transferWithUi(source.fullPath, destination, event.shiftKey);
+    if (result.error && result.code !== 'ECANCELED') alert(`操作に失敗しました: ${result.error}`);
     setActivePane(paneId);
     await Promise.all(panes.map(pane => refreshPane(pane.id)));
   });
@@ -824,9 +962,9 @@ async function renderSidebar() {
   // クイック追加ボタン
   document.getElementById('quick-add-btn').addEventListener('click', () => {
     const tab = panes[activePaneId].activeTab;
-    if (!quickAccess.includes(tab.path)) {
-      quickAccess.push(tab.path);
-      localStorage.setItem('quickAccess', JSON.stringify(quickAccess));
+    if (!quickAccess.some(item => item.path.toLocaleLowerCase() === tab.path.toLocaleLowerCase())) {
+      quickAccess.push({ path: tab.path, label: '' });
+      saveQuickAccess();
       renderQuickAccess();
     }
   });
@@ -835,24 +973,50 @@ async function renderSidebar() {
 function renderQuickAccess() {
   const ul = document.getElementById('quick-list');
   ul.innerHTML = '';
-  quickAccess.forEach((p, idx) => {
+  quickAccess.forEach((item, idx) => {
     const li = document.createElement('li');
     const span = document.createElement('span');
     span.className = 'file-name-text';
-    span.textContent = `⭐ ${labelOf(p)}`;
-    span.title = p;
+    span.textContent = `⭐ ${item.label || labelOf(item.path)}`;
+    span.title = item.path;
     const rm = document.createElement('span');
     rm.className = 'remove-quick';
     rm.textContent = '✕';
     rm.addEventListener('click', (e) => {
       e.stopPropagation();
       quickAccess.splice(idx, 1);
-      localStorage.setItem('quickAccess', JSON.stringify(quickAccess));
+      saveQuickAccess();
       renderQuickAccess();
     });
     li.appendChild(span);
     li.appendChild(rm);
-    li.addEventListener('click', () => navigateTo(activePaneId, p));
+    li.addEventListener('click', () => navigateTo(activePaneId, item.path));
+    li.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      showCtxMenu(e.clientX, e.clientY, [
+        {
+          label: '表示名を変更',
+          action: async () => {
+            const label = await showInputDialog('クイックアクセスの表示名', item.label || labelOf(item.path));
+            if (label === null) return;
+            item.label = label === labelOf(item.path) ? '' : label;
+            saveQuickAccess();
+            renderQuickAccess();
+          },
+        },
+        {
+          label: '表示名を元に戻す',
+          disabled: !item.label,
+          action: () => { item.label = ''; saveQuickAccess(); renderQuickAccess(); },
+        },
+        { sep: true },
+        {
+          label: 'クイックアクセスから削除',
+          action: () => { quickAccess.splice(idx, 1); saveQuickAccess(); renderQuickAccess(); },
+        },
+      ]);
+    });
     ul.appendChild(li);
   });
 }
@@ -901,6 +1065,7 @@ function renderPane(paneId) {
       setActivePane(paneId);
       renderPane(paneId);
       if (t.entries.length === 0) await navigateTo(paneId, t.path);
+      else syncDirectoryWatchers();
     });
 
     // タブ右クリックメニュー
@@ -937,6 +1102,7 @@ function renderPane(paneId) {
     pane.closeUnlockedTabs();
     renderPane(paneId);
     await navigateTo(paneId, pane.activeTab.path);
+    syncDirectoryWatchers();
   });
   delBtn.appendChild(delUnlocked);
   tabBar.appendChild(delBtn);
@@ -975,6 +1141,29 @@ function renderPane(paneId) {
   });
   input.addEventListener('blur', () => renderPane(paneId));
 
+  const searchInput = document.createElement('input');
+  searchInput.className = 'pane-search';
+  searchInput.type = 'search';
+  searchInput.placeholder = '検索';
+  searchInput.setAttribute('aria-label', '現在のフォルダを検索');
+  searchInput.value = tab.searchQuery || '';
+  searchInput.addEventListener('click', e => e.stopPropagation());
+  searchInput.addEventListener('input', () => {
+    tab.searchQuery = searchInput.value;
+    tab.selectedIdx = -1;
+    renderPane(paneId);
+    const replacement = document.querySelector(`#pane-${paneId} .pane-search`);
+    replacement.focus();
+    replacement.setSelectionRange(replacement.value.length, replacement.value.length);
+  });
+  searchInput.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && searchInput.value) {
+      e.preventDefault();
+      tab.searchQuery = '';
+      renderPane(paneId);
+    }
+  });
+
   // パスのブレッドクラム表示。クリックでその階層へ移動、背面クリックで手入力モードへ
   const breadcrumb = document.createElement('div');
   breadcrumb.className = 'addr-breadcrumb';
@@ -1008,6 +1197,7 @@ function renderPane(paneId) {
   addr.appendChild(btnNewFolder);
   addr.appendChild(breadcrumb);
   addr.appendChild(input);
+  addr.appendChild(searchInput);
   addr.appendChild(btnDeleteSelected);
   el.appendChild(addr);
 
@@ -1017,7 +1207,7 @@ function renderPane(paneId) {
   wrap.addEventListener('scroll', () => { tab.scrollTop = wrap.scrollTop; });
   setupFileDrop(wrap, paneId, tab.path);
 
-  const sorted = sortEntries(tab.entries, tab.sortCol, tab.sortDir);
+  const sorted = visibleEntries(tab);
   setupMarqueeSelection(wrap, paneId, tab, sorted);
 
   const table = document.createElement('table');
@@ -1036,9 +1226,8 @@ function renderPane(paneId) {
   selectAll.addEventListener('click', event => event.stopPropagation());
   selectAll.addEventListener('change', () => {
     setActivePane(paneId);
-    tab.selectedPaths = selectAll.checked
-      ? new Set(tab.entries.map(entry => entry.fullPath))
-      : new Set();
+    if (selectAll.checked) sorted.forEach(entry => tab.selectedPaths.add(entry.fullPath));
+    else sorted.forEach(entry => tab.selectedPaths.delete(entry.fullPath));
     tab.selectionAnchor = selectAll.checked ? sorted[0]?.fullPath || null : null;
     updateSelection(paneId, tab);
   });
@@ -1191,7 +1380,7 @@ function renderPane(paneId) {
   if (sorted.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
-    empty.textContent = 'フォルダが空です';
+    empty.textContent = tab.searchQuery ? '一致する項目がありません' : 'フォルダが空です';
     wrap.appendChild(empty);
   } else {
     wrap.appendChild(table);
@@ -1394,6 +1583,15 @@ function onKeyDown(e) {
   const tab  = pane?.activeTab;
   if (!tab) return;
   const key = e.key.toLowerCase();
+  const entries = visibleEntries(tab);
+  if (e.key === 'F5') { e.preventDefault(); refreshPane(activePaneId); return; }
+  if (e.ctrlKey && key === 'l') {
+    e.preventDefault();
+    const address = document.querySelector(`#pane-${activePaneId} .addr-input`);
+    const breadcrumb = document.querySelector(`#pane-${activePaneId} .addr-breadcrumb`);
+    if (address) { breadcrumb.style.display = 'none'; address.style.display = ''; address.focus(); address.select(); }
+    return;
+  }
   if (e.key === 'Backspace' && !e.ctrlKey && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     if (!e.repeat) goBack(activePaneId);
@@ -1401,9 +1599,42 @@ function onKeyDown(e) {
   }
   if (e.ctrlKey && key === 'a') {
     e.preventDefault();
-    tab.selectedPaths = new Set(tab.entries.map(entry => entry.fullPath));
-    tab.selectionAnchor = sortEntries(tab.entries, tab.sortCol, tab.sortDir)[0]?.fullPath || null;
+    entries.forEach(entry => tab.selectedPaths.add(entry.fullPath));
+    tab.selectionAnchor = entries[0]?.fullPath || null;
+    tab.selectedIdx = entries.length ? 0 : -1;
     updateSelection(activePaneId, tab);
+    return;
+  }
+  if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key) && entries.length) {
+    e.preventDefault();
+    const wrap = document.querySelector(`#pane-${activePaneId} .file-list-wrap`);
+    const rowHeight = document.querySelector(`#pane-${activePaneId} tbody tr`)?.getBoundingClientRect().height || 24;
+    const page = Math.max(1, Math.floor((wrap?.clientHeight || rowHeight) / rowHeight) - 1);
+    let index = tab.selectedIdx >= 0 ? tab.selectedIdx : (e.key === 'ArrowUp' ? entries.length : -1);
+    if (e.key === 'ArrowUp') index--;
+    if (e.key === 'ArrowDown') index++;
+    if (e.key === 'Home') index = 0;
+    if (e.key === 'End') index = entries.length - 1;
+    if (e.key === 'PageUp') index -= page;
+    if (e.key === 'PageDown') index += page;
+    index = Math.max(0, Math.min(entries.length - 1, index));
+    selectEntry(activePaneId, tab, index, { shiftKey: e.shiftKey, ctrlKey: e.ctrlKey && e.shiftKey });
+    showPreview(entries[index]);
+    return;
+  }
+  if (e.key === ' ' && entries.length) {
+    e.preventDefault();
+    const index = tab.selectedIdx >= 0 ? tab.selectedIdx : 0;
+    selectEntry(activePaneId, tab, index, { ctrlKey: true });
+    return;
+  }
+  if (e.key === 'Enter') {
+    const entry = entries[tab.selectedIdx] || selectedEntry(tab);
+    if (entry) {
+      e.preventDefault();
+      if (entry.isDir) navigateTo(activePaneId, entry.fullPath);
+      else window.api.openFile(entry.fullPath);
+    }
     return;
   }
   if (e.key === 'Delete') { e.preventDefault(); deleteEntries(activePaneId, selectedEntries(tab)); return; }
