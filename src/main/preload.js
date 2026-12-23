@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('api', {
   openTrash:     ()  => ipcRenderer.invoke('open-trash'),
   readText:      (p) => ipcRenderer.invoke('read-text', p),
   readImage:     (p) => ipcRenderer.invoke('read-image', p),
+  getFileIcon:   (p, size) => ipcRenderer.invoke('get-file-icon', p, size),
+  resolvePath:   input => ipcRenderer.invoke('resolve-path', input),
   copyPath:      (src, destDir) => ipcRenderer.invoke('copy-path', src, destDir),
   movePath:      (src, destDir) => ipcRenderer.invoke('move-path', src, destDir),
   transferPath: request => ipcRenderer.invoke('transfer-path', request),
