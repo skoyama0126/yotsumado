@@ -55,6 +55,7 @@ function copyEntries(entries, cut) {
     return false;
   });
   clipboardWrite = write;
+  return write;
 }
 
 /**
@@ -272,7 +273,6 @@ function sortEntries(entries, col, dir) {
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     let va, vb;
     if (col === 'name')  { va = a.name.toLowerCase(); vb = b.name.toLowerCase(); }
-    else if (col === 'type') { va = typeOf(a); vb = typeOf(b); }
     else if (col === 'size')  { va = a.size ?? -1; vb = b.size ?? -1; }
     else if (col === 'mtime') { va = a.mtime ?? 0; vb = b.mtime ?? 0; }
     if (va < vb) return dir === 'asc' ? -1 : 1;
@@ -839,9 +839,10 @@ async function createNewTextFile(paneId, currentPath) {
   await navigateTo(paneId, currentPath, false);
 }
 
-// 空白部分の右クリックメニュー（何も選択していない状態）
+// 空白・ファイル行は現在のフォルダ、フォルダ行はその中に貼り付ける。
 async function showFileSystemMenu(event, paneId, tab, entry) {
   closeCtxMenu();
+  const destination = entry?.isDir ? entry.fullPath : tab.path;
   const selection = selectedEntries(tab);
   if (entry && selection.length > 1) {
     showCtxMenu(event.clientX, event.clientY, [
@@ -858,14 +859,21 @@ async function showFileSystemMenu(event, paneId, tab, entry) {
     entry ? buildFileCtxMenuItems(paneId, tab, entry) : buildEmptyAreaCtxMenuItems(paneId, tab));
   if (event.altKey) { fallback(); return; }
   try {
+    // Ctrl+X直後でもWindowsメニューが書き込み済みのクリップボードを参照できるようにする。
+    await clipboardWrite;
     const result = await window.api.showShellMenu(entry ? entry.fullPath : tab.path, !entry);
     if (result.error) throw new Error(result.error);
     if (result.canceled) return;
+    if (result.action === 'paste') {
+      await pasteInto(paneId, destination);
+      return;
+    }
+    if ((result.action === 'copy' || result.action === 'cut') && entry) {
+      await copyEntries([entry], result.action === 'cut');
+      return;
+    }
     if (result.action === 'rename' && entry) {
       await renameEntry(paneId, entry);
-    } else if ((result.action === 'copy' || result.action === 'cut') && entry) {
-      hasFileClipboard = true;
-      clipboardWrite = Promise.resolve(true);
     } else if (result.action === 'open' && entry) {
       await navigateTo(paneId, entry.fullPath);
     }
@@ -905,7 +913,7 @@ function buildFileCtxMenuItems(paneId, tab, entry) {
     { label: '📋 コピー', action: () => copyEntries([entry], false) },
     { label: '✂ 切り取り', action: () => copyEntries([entry], true) },
     { sep: true },
-    { label: '📌 貼り付け', disabled: !hasFileClipboard, action: () => pasteInto(paneId, tab.path) },
+    { label: '📌 貼り付け', disabled: !hasFileClipboard, action: () => pasteInto(paneId, entry.isDir ? entry.fullPath : tab.path) },
     { sep: true },
     { label: '🗑 削除', action: () => deleteEntry(paneId, entry) },
     { sep: true },
@@ -1032,7 +1040,7 @@ function setupLayoutResizing() {
 }
 
 // ── 列幅の復元・ドラッグリサイズ ────────────────────
-const COL_WIDTH_VARS = ['--col-type-w', '--col-size-w', '--col-mtime-w'];
+const COL_WIDTH_VARS = ['--col-size-w', '--col-mtime-w'];
 
 function restoreColumnWidths() {
   COL_WIDTH_VARS.forEach(varName => {
@@ -1086,12 +1094,12 @@ const COL_PADDING = 24; // 左右パディング16px + 余白
 function measureColumnWidth(col, entriesList) {
   const headerFont = "600 11px 'Segoe UI', 'Yu Gothic UI', sans-serif";
   const bodyFont   = "11px Consolas, monospace";
-  const headerLabel = col === 'size' ? 'サイズ' : col === 'type' ? '種類' : '更新日時';
+  const headerLabel = col === 'size' ? 'サイズ' : '更新日時';
 
   let maxW = textWidth(headerLabel, headerFont);
   entriesList.forEach(entry => {
     const text = col === 'size' ? (entry.isDir ? '' : formatSize(entry.size))
-      : col === 'type' ? typeOf(entry) : formatDate(entry.mtime);
+      : formatDate(entry.mtime);
     const w = textWidth(text, bodyFont);
     if (w > maxW) maxW = w;
   });
@@ -1106,7 +1114,7 @@ function autoFitColumn(paneId, col, varName) {
 
 // ナビゲーション時の自動調整: ユーザーが手動調整していない列だけ、全ペインの表示内容に合わせて幅を更新
 function autoFitUnlockedColumns() {
-  [{ col: 'type', varName: '--col-type-w' }, { col: 'size', varName: '--col-size-w' }, { col: 'mtime', varName: '--col-mtime-w' }]
+  [{ col: 'size', varName: '--col-size-w' }, { col: 'mtime', varName: '--col-mtime-w' }]
     .forEach(({ col, varName }) => {
       if (hasCustomColumnWidth(varName)) return;
       let maxW = 50;
@@ -1319,9 +1327,9 @@ function renderPane(paneId) {
 
   el.appendChild(tabBar);
 
-  // ─ アドレスバー ─
-  const addr = document.createElement('div');
-  addr.className = 'addr-bar';
+  // ─ 操作バー ─
+  const toolbar = document.createElement('div');
+  toolbar.className = 'pane-toolbar';
 
   const btnBack    = makeBtn('◀', () => goBack(paneId));
   const btnFwd     = makeBtn('▶', () => goForward(paneId));
@@ -1335,6 +1343,8 @@ function renderPane(paneId) {
   });
   const btnDeleteSelected = makeBtn('🗑 削除', () => deleteEntries(paneId, selectedEntries(tab)));
   btnCopyPath.className = 'copy-path';
+  // パス編集中のblurによる再描画で、コピーのクリックが消えないようにする。
+  btnCopyPath.addEventListener('mousedown', event => event.preventDefault());
   btnCopyPath.title = '現在のパスをコピー';
   btnCopyPath.setAttribute('aria-label', '現在のパスをコピー');
   btnDeleteSelected.className = 'delete-selected';
@@ -1410,6 +1420,7 @@ function renderPane(paneId) {
   // パスのブレッドクラム表示。クリックでその階層へ移動、背面クリックで手入力モードへ
   const breadcrumb = document.createElement('div');
   breadcrumb.className = 'addr-breadcrumb';
+  breadcrumb.title = tab.path;
   buildBreadcrumb(tab.path).forEach((seg, i, arr) => {
     if (i > 0) {
       const sep = document.createElement('span');
@@ -1433,19 +1444,13 @@ function renderPane(paneId) {
     input.select();
   });
 
-  addr.appendChild(btnBack);
-  addr.appendChild(btnFwd);
-  addr.appendChild(btnUp);
-  addr.appendChild(btnRefresh);
-  addr.appendChild(btnNewFolder);
-  addr.appendChild(breadcrumb);
-  addr.appendChild(input);
-  addr.appendChild(pathSuggestions);
-  addr.appendChild(btnCopyPath);
-  addr.appendChild(viewSelect);
-  addr.appendChild(searchInput);
-  addr.appendChild(btnDeleteSelected);
-  el.appendChild(addr);
+  toolbar.append(btnBack, btnFwd, btnUp, btnRefresh, btnNewFolder, viewSelect, searchInput, btnDeleteSelected);
+
+  // ─ パスとコピーを専用の行に配置 ─
+  const addr = document.createElement('div');
+  addr.className = 'addr-bar';
+  addr.append(breadcrumb, input, pathSuggestions, btnCopyPath);
+  el.append(toolbar, addr);
 
   // ─ ファイルリスト ─
   const wrap = document.createElement('div');
@@ -1482,7 +1487,6 @@ function renderPane(paneId) {
   [
     { col: 'name', label: 'ファイル名', resizeVar: '--col-size-w' },
     { col: 'size',  label: 'サイズ', resizeVar: '--col-size-w' },
-    { col: 'type', label: '種類', resizeVar: '--col-type-w' },
     { col: 'mtime', label: '更新日時', resizeVar: '--col-mtime-w' },
   ].forEach(({ col, label, resizeVar }) => {
     const th = document.createElement('th');
@@ -1563,10 +1567,6 @@ function renderPane(paneId) {
     nameCell.append(icon, name);
     tdName.appendChild(nameCell);
 
-    const tdType = document.createElement('td');
-    tdType.className = 'col-type';
-    tdType.textContent = typeOf(entry);
-
     // サイズ
     const tdSize = document.createElement('td');
     tdSize.className = 'col-size';
@@ -1580,7 +1580,6 @@ function renderPane(paneId) {
     tr.appendChild(tdSelect);
     tr.appendChild(tdName);
     tr.appendChild(tdSize);
-    tr.appendChild(tdType);
     tr.appendChild(tdMtime);
 
     // クリック

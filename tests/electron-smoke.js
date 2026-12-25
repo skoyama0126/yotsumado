@@ -6,6 +6,7 @@ const path = require('path');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yotsumado-ui-'));
 app.setPath('userData', root);
 const calls = [];
+ipcMain.handle('copy-text', (_, value) => { calls.push(['copy-text', value]); return { ok: true }; });
 const transferRequests = [];
 const fileDrags = [];
 ipcMain.handle('start-file-drag', (_, paths) => { fileDrags.push(paths); });
@@ -20,6 +21,12 @@ ipcMain.handle('write-file-clipboard', async (_, paths, cut) => {
   return { ok: true };
 });
 ipcMain.handle('read-file-clipboard', () => fileClipboard);
+const menuActions = [];
+ipcMain.handle('show-shell-menu', () => {
+  const action = menuActions.shift();
+  if (action === 'paste' && !fileClipboard.paths.length) throw Error('Menu opened before clipboard write');
+  return { action };
+});
 ipcMain.handle('watch-directories', () => ({ ok: true }));
 ipcMain.handle('transfer-path', (event, request) => {
   transferRequests.push(request);
@@ -235,7 +242,7 @@ app.whenReady().then(async () => {
       check(document.querySelector('#pane-0 .file-table').classList.contains('view-large'), 'large icon view failed');
       const detailsMode = document.querySelector('#pane-0 .view-mode-select');
       detailsMode.value = 'details'; detailsMode.dispatchEvent(new Event('change', {bubbles:true}));
-      check(document.querySelector('#pane-0 th.col-type') && document.querySelector('#pane-0 td.col-type'), 'type column missing');
+      check(!document.querySelector('.file-table .col-type'), 'unexpected type column');
       click(1); click(3, {ctrlKey:true});
       check(document.querySelector('#pane-0 .pane-status').textContent.includes('2項目選択'), 'pane status selection missing');
       window.confirm = () => false;
@@ -291,6 +298,31 @@ app.whenReady().then(async () => {
     const expected = [true, false, true, false].flatMap(move => [['folder-001', move], ['folder-003', move]]);
     if (JSON.stringify(pasted) !== JSON.stringify(expected)) throw Error('Wrong clipboard transfers: ' + JSON.stringify(pasted));
     console.log('PASS: multi-file cut/copy and immediate paste via keyboard and context menu');
+    const beforeSinglePaste = transferRequests.length;
+    fileClipboard = { paths: [], cut: false };
+    menuActions.push('cut', 'paste', 'copy', 'paste', 'paste');
+    await win.webContents.executeJavaScript(`(async () => {
+      const sourceTab = panes[0].activeTab;
+      const destTab = panes[1].activeTab;
+      const source = sourceTab.entries.find(e => e.name === 'sample.txt');
+      const folder = destTab.entries.find(e => e.name === 'folder-002');
+      const otherFile = destTab.entries.find(e => e.name === 'sample.txt');
+      const menu = (id, tab, entry) => showFileSystemMenu({clientX:10, clientY:10}, id, tab, entry);
+      selectEntry(0, sourceTab, visibleEntries(sourceTab).indexOf(source));
+      await menu(0, sourceTab, source);
+      await menu(1, destTab, null);
+      await menu(0, sourceTab, source);
+      await menu(1, destTab, folder);
+      await menu(1, destTab, otherFile);
+      setActivePane(0);
+    })()`);
+    const single = transferRequests.slice(beforeSinglePaste);
+    if (menuActions.length || single.length !== 3 || single.some(r => r.source !== entries[110].fullPath) ||
+        !single[0].move || single[1].move || single[2].move || single[0].destinationDirectory !== 'C:\\' ||
+        single[1].destinationDirectory !== entries[2].fullPath || single[2].destinationDirectory !== 'C:\\') {
+      throw Error('Incorrect single-file Windows menu paste: ' + JSON.stringify(single));
+    }
+    console.log('PASS: single-file Windows menu cut/copy and paste into background, folder and file row');
     await win.webContents.executeJavaScript(`(async () => {
       const check = (v, m) => { if (!v) throw Error(m); };
       const delay = () => new Promise(resolve => setTimeout(resolve, 700));
@@ -337,15 +369,30 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`(() => {
       const check = (v, m) => { if (!v) throw Error(m); };
       for (const pane of document.querySelectorAll('.pane')) {
+        const paneBounds = pane.getBoundingClientRect();
+        const tools = pane.querySelector('.pane-toolbar').getBoundingClientRect();
+        const pathBox = pane.querySelector('.addr-breadcrumb').getBoundingClientRect();
+        const copy = pane.querySelector('.copy-path').getBoundingClientRect();
+        check(pathBox.top >= tools.bottom && pathBox.left - paneBounds.left <= 10, 'path is not below toolbar');
+        check(pathBox.width > paneBounds.width - 60 && copy.right <= paneBounds.right &&
+          copy.left >= pathBox.right && copy.top < pathBox.bottom, 'path and copy button do not fill one row');
         const table = pane.querySelector('.file-table');
         const bounds = pane.querySelector('.file-list-wrap').getBoundingClientRect();
         check(table.getBoundingClientRect().right <= bounds.right + 1, 'long name expanded table');
         const cells = table.querySelectorAll('tbody tr:first-child td');
-        check(cells[4].getBoundingClientRect().right <= bounds.right + 1, 'date column is outside pane');
+        check(cells.length === 4 && cells[3].classList.contains('col-mtime') &&
+          cells[3].getBoundingClientRect().right <= bounds.right + 1, 'unexpected columns or date outside pane');
         const name = cells[1].querySelector('.file-name-text');
         check(name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis', 'long name is not truncated');
         check(name.title.includes('長いファイル名'), 'full filename tooltip missing');
       }
+      const crumb = document.querySelector('#pane-0 .addr-breadcrumb');
+      const pathWidth = crumb.offsetWidth;
+      crumb.click();
+      const edit = document.querySelector('#pane-0 .addr-input');
+      check(edit.offsetWidth === pathWidth, 'manual address width mismatch');
+      document.querySelector('#pane-0 .copy-path').click();
+      edit.blur();
       const handle = document.querySelector('#pane-0 th .col-resize-handle');
       const before = document.querySelector('#pane-0 td.col-name').getBoundingClientRect().width;
       handle.dispatchEvent(new MouseEvent('mousedown', {clientX:100,bubbles:true}));
@@ -359,7 +406,8 @@ app.whenReady().then(async () => {
       document.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
       check(localStorage.getItem('layout:vertical:0'), 'pane split was not persisted');
     })()`);
-    console.log('PASS: long filename truncation and column resizing at 900px window width');
+    if (!calls.some(c => c[0] === 'copy-text' && c[1].endsWith('folder-001'))) throw Error('Wrong copied path');
+    console.log('PASS: full-width address row, copy path, long filename truncation and resizing at 900px');
     const image = await win.webContents.capturePage();
     fs.mkdirSync(path.resolve(__dirname, '../dist'), { recursive: true });
     fs.writeFileSync(path.resolve(__dirname, '../dist/ui-smoke.png'), image.toPNG());

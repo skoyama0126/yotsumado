@@ -13,6 +13,7 @@ internal sealed class ShellMenu : Form
     private IContextMenu3 menu3;
     private const uint FirstCommand = 1;
     private const uint RenameCommand = 0x7000;
+    private const uint PasteCommand = 0x7001;
     private const uint ShopFilePath = 2;
 
     [STAThread]
@@ -135,6 +136,8 @@ internal sealed class ShellMenu : Form
             // Rename needs the file view's inline editor. Offer our own instead of CMF_CANRENAME.
             uint flags = (ModifierKeys & Keys.Shift) != 0 ? 0x100u : 0u;
             Marshal.ThrowExceptionForHR(menu.QueryContextMenu(hmenu, 0, FirstCommand, 0x6fff, flags));
+            // The shell has no Explorer view here, so Paste can be absent or disabled.
+            if (Clipboard.ContainsFileDropList()) EnsurePasteCommand(hmenu);
             if (!background)
             {
                 AppendMenu(hmenu, 0x800, UIntPtr.Zero, null);
@@ -151,22 +154,15 @@ internal sealed class ShellMenu : Form
                 return;
             }
             if (command == 0) return;
-            string commandVerb = null;
+            string commandVerb = command == PasteCommand ? "paste" : GetVerb(command);
+            if (commandVerb == "paste" || (!background && (commandVerb == "copy" || commandVerb == "cut")))
             {
-                IntPtr verbBuffer = Marshal.AllocHGlobal(1024);
-                try
-                {
-                    Marshal.WriteInt16(verbBuffer, 0);
-                    if (menu.GetCommandString(new UIntPtr(command - FirstCommand), 4, IntPtr.Zero, verbBuffer, 512) == 0)
-                    {
-                        commandVerb = Marshal.PtrToStringUni(verbBuffer);
-                        if (!background && Directory.Exists(target) && (commandVerb == "open" || commandVerb == "explore"))
-                        { Console.WriteLine("open"); return; }
-                        if (commandVerb == "rename") { Console.WriteLine("rename"); return; }
-                    }
-                }
-                finally { Marshal.FreeHGlobal(verbBuffer); }
+                Console.WriteLine(commandVerb);
+                return;
             }
+            if (!background && Directory.Exists(target) && (commandVerb == "open" || commandVerb == "explore"))
+            { Console.WriteLine("open"); return; }
+            if (commandVerb == "rename") { Console.WriteLine("rename"); return; }
             if (string.Equals(commandVerb, "properties", StringComparison.OrdinalIgnoreCase))
             {
                 Console.WriteLine("properties");
@@ -182,12 +178,6 @@ internal sealed class ShellMenu : Form
             invoke.nShow = 1;
             invoke.ptInvoke = point;
             Marshal.ThrowExceptionForHR(menu.InvokeCommand(ref invoke));
-            if (commandVerb == "copy" || commandVerb == "cut")
-            {
-                // The clipboard must survive this short-lived STA process.
-                Marshal.ThrowExceptionForHR(OleFlushClipboard());
-                Console.WriteLine(commandVerb);
-            }
             // Some extensions create modeless dialogs; keep their STA message pump alive.
             WaitForOwnedWindows(0);
         }
@@ -200,6 +190,40 @@ internal sealed class ShellMenu : Form
             if (parent != null) Marshal.ReleaseComObject(parent);
             if (pidl != IntPtr.Zero) Marshal.FreeCoTaskMem(pidl);
         }
+    }
+
+    private string GetVerb(uint command)
+    {
+        if (command < FirstCommand || command >= RenameCommand) return null;
+        UIntPtr offset = new UIntPtr(command - FirstCommand);
+        IntPtr buffer = Marshal.AllocHGlobal(1024);
+        try
+        {
+            // GCS_VERBW, then GCS_VERBA for older shell extensions.
+            foreach (uint flags in new uint[] { 4, 0 })
+            {
+                Marshal.WriteInt16(buffer, 0);
+                if (menu.GetCommandString(offset, flags, IntPtr.Zero, buffer, 512) != 0) continue;
+                string verb = flags == 4 ? Marshal.PtrToStringUni(buffer) : Marshal.PtrToStringAnsi(buffer);
+                if (!string.IsNullOrEmpty(verb)) return verb.ToLowerInvariant();
+            }
+            return null;
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    private void EnsurePasteCommand(IntPtr hmenu)
+    {
+        int count = GetMenuItemCount(hmenu);
+        for (int i = 0; i < count; i++)
+        {
+            uint id = GetMenuItemID(hmenu, i);
+            if (GetVerb(id) != "paste") continue;
+            EnableMenuItem(hmenu, id, 0);
+            return;
+        }
+        AppendMenu(hmenu, 0x800, UIntPtr.Zero, null);
+        AppendMenu(hmenu, 0, new UIntPtr(PasteCommand), "貼り付け(&P)");
     }
 
     private void ShowProperties(string target)
@@ -309,12 +333,14 @@ internal sealed class ShellMenu : Form
     }
 
     private delegate bool EnumWindowProc(IntPtr window, IntPtr data);
-    [DllImport("ole32.dll")] private static extern int OleFlushClipboard();
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHParseDisplayName(string name, IntPtr bind, out IntPtr pidl, uint attributes, out uint result);
     [DllImport("shell32.dll")] private static extern int SHBindToParent(IntPtr pidl, ref Guid iid, out IShellFolder parent, out IntPtr child);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern bool SHObjectProperties(IntPtr hwnd, uint objectType, string objectName, string propertyPage);
     [DllImport("user32.dll")] private static extern IntPtr CreatePopupMenu();
+    [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu, int index);
+    [DllImport("user32.dll")] private static extern int EnableMenuItem(IntPtr menu, uint id, uint flags);
     [DllImport("user32.dll")] private static extern bool DestroyMenu(IntPtr menu);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool AppendMenu(IntPtr menu, uint flags, UIntPtr id, string text);
     [DllImport("user32.dll")] private static extern uint TrackPopupMenuEx(IntPtr menu, uint flags, int x, int y, IntPtr hwnd, IntPtr parameters);
