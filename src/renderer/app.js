@@ -28,7 +28,7 @@ function saveQuickAccess() {
 let activePaneId = 0;
 let previewOpen  = localStorage.getItem('previewOpen') !== 'false';
 let previewRequest = 0;
-let draggedEntry = null;
+let draggedPaths = null;
 let marqueePointerDown = false;
 let renameClickTimer = null;
 function cancelRenameClick() {
@@ -36,15 +36,25 @@ function cancelRenameClick() {
   renameClickTimer = null;
 }
 let toolPaths    = JSON.parse(localStorage.getItem('toolPaths') || '{}'); // 外部ツールのexeパス（サクラエディタ等）
-let clipboardItem = null; // { path, cut }
+let hasFileClipboard = false;
 let clipboardWrite = Promise.resolve();
+let pasteRunning = false;
 let activeTransferId = null;
 let directoryRefreshTimer = null;
-function copyEntry(entry, cut) {
-  clipboardItem = { path: entry.fullPath, cut };
-  clipboardWrite = window.api.writeFileClipboard(entry.fullPath, cut).then(result => {
-    if (result.error) alert(`クリップボードに保存できませんでした: ${result.error}`);
+function copyEntries(entries, cut) {
+  if (!entries.length) return;
+  const paths = entries.map(entry => entry.fullPath);
+  hasFileClipboard = true;
+  const write = clipboardWrite.then(async () => {
+    const result = await window.api.writeFileClipboard(paths, cut);
+    if (result.error) throw new Error(result.error);
+    return true;
+  }).catch(error => {
+    if (clipboardWrite === write) hasFileClipboard = false;
+    alert('クリップボードに保存できませんでした: ' + error.message);
+    return false;
   });
+  clipboardWrite = write;
 }
 
 /**
@@ -359,16 +369,26 @@ async function refreshChangedDirectory(changedPath) {
 }
 
 async function pasteInto(paneId, destDir) {
-  await clipboardWrite;
-  const clipboard = await window.api.readFileClipboard();
-  if (clipboard.error) { alert(`クリップボードを取得できませんでした: ${clipboard.error}`); return; }
-  for (const source of clipboard.paths) {
-    const result = await transferWithUi(source, destDir, clipboard.cut);
-    if (result?.error && result.code !== 'ECANCELED') { alert(`貼り付けに失敗しました: ${result.error}`); break; }
-    if (result?.code === 'ECANCELED') break;
+  if (pasteRunning) return;
+  pasteRunning = true;
+  const pending = clipboardWrite;
+  try {
+    if (await pending === false) {
+      if (clipboardWrite === pending) clipboardWrite = Promise.resolve();
+      return;
+    }
+    const clipboard = await window.api.readFileClipboard();
+    if (clipboard.error) { alert(`クリップボードを取得できませんでした: ${clipboard.error}`); return; }
+    for (const source of clipboard.paths) {
+      const result = await transferWithUi(source, destDir, clipboard.cut);
+      if (result?.code === 'ECANCELED') break;
+      if (result?.error) { alert(`貼り付けに失敗しました: ${result.error}`); break; }
+    }
+    if (clipboard.cut && clipboardWrite === pending) hasFileClipboard = false;
+    await Promise.all(panes.map(pane => refreshPane(pane.id)));
+  } finally {
+    pasteRunning = false;
   }
-  if (clipboard.cut) clipboardItem = null;
-  await Promise.all(panes.map(pane => refreshPane(pane.id)));
 }
 
 function setupTransferPanel() {
@@ -504,6 +524,7 @@ function setupMarqueeSelection(wrap, paneId, tab, sorted) {
 
     const startRow = event.target.closest('tbody tr');
     if (startRow) {
+      if (startRow.classList.contains('selected')) return;
       if (event.target.closest('.col-select, .file-icon, .file-name-text, .file-rename-input')) return;
       const nameCell = event.target.closest('.col-name');
       const nameContent = nameCell?.querySelector('.file-name-cell');
@@ -645,26 +666,34 @@ function startInlineRename(paneId, tab, entry, label, row) {
   input.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
 }
 
+function clearFileDrag() {
+  draggedPaths = null;
+  document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+}
+
 function setupFileDrop(element, paneId, destination) {
   element.addEventListener('dragover', event => {
-    if (!draggedEntry) return;
+    if (!draggedPaths) return;
     event.preventDefault();
     event.stopPropagation();
-    event.dataTransfer.dropEffect = event.shiftKey ? 'move' : 'copy';
+    // Windows側のドラッグはコピー専用。ペイン間の移動はドロップ時に実行する。
+    event.dataTransfer.dropEffect = 'copy';
     element.classList.add('drop-target');
   });
   element.addEventListener('dragleave', event => {
     if (!element.contains(event.relatedTarget)) element.classList.remove('drop-target');
   });
   element.addEventListener('drop', async event => {
-    if (!draggedEntry) return;
+    if (!draggedPaths) return;
     event.preventDefault();
     event.stopPropagation();
-    const source = draggedEntry;
-    draggedEntry = null;
-    document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
-    const result = await transferWithUi(source.fullPath, destination, event.shiftKey);
-    if (result.error && result.code !== 'ECANCELED') alert(`操作に失敗しました: ${result.error}`);
+    const sources = draggedPaths;
+    clearFileDrag();
+    for (const source of sources) {
+      const result = await transferWithUi(source, destination, event.shiftKey);
+      if (result.code === 'ECANCELED') break;
+      if (result.error) { alert(`操作に失敗しました: ${result.error}`); break; }
+    }
     setActivePane(paneId);
     await Promise.all(panes.map(pane => refreshPane(pane.id)));
   });
@@ -814,8 +843,11 @@ async function createNewTextFile(paneId, currentPath) {
 async function showFileSystemMenu(event, paneId, tab, entry) {
   closeCtxMenu();
   const selection = selectedEntries(tab);
-  if (selection.length > 1) {
+  if (entry && selection.length > 1) {
     showCtxMenu(event.clientX, event.clientY, [
+      { label: '📋 コピー', action: () => copyEntries(selection, false) },
+      { label: '✂ 切り取り', action: () => copyEntries(selection, true) },
+      { sep: true },
       { label: `${selection.length}件をゴミ箱へ移動`, action: () => deleteEntries(paneId, selection) },
       { label: '選択を解除', action: () => { tab.selectedPaths.clear(); tab.selectionAnchor = null; updateSelection(paneId, tab); } },
     ]);
@@ -832,7 +864,8 @@ async function showFileSystemMenu(event, paneId, tab, entry) {
     if (result.action === 'rename' && entry) {
       await renameEntry(paneId, entry);
     } else if ((result.action === 'copy' || result.action === 'cut') && entry) {
-      clipboardItem = { path: entry.fullPath, cut: result.action === 'cut' };
+      hasFileClipboard = true;
+      clipboardWrite = Promise.resolve(true);
     } else if (result.action === 'open' && entry) {
       await navigateTo(paneId, entry.fullPath);
     }
@@ -845,7 +878,7 @@ async function showFileSystemMenu(event, paneId, tab, entry) {
 
 function buildEmptyAreaCtxMenuItems(paneId, tab) {
   return [
-    { label: '📌 貼り付け', disabled: !clipboardItem, action: () => pasteInto(paneId, tab.path) },
+    { label: '📌 貼り付け', disabled: !hasFileClipboard, action: () => pasteInto(paneId, tab.path) },
     { sep: true },
     { label: '📁 フォルダ新規作成', action: () => createNewFolder(paneId, tab.path) },
     { label: '📄 テキストファイル新規作成', action: () => createNewTextFile(paneId, tab.path) },
@@ -869,10 +902,10 @@ function buildFileCtxMenuItems(paneId, tab, entry) {
   }
   items.push(
     { label: '名前の変更（拡張子を含む）', action: () => renameEntry(paneId, entry) },
-    { label: '📋 コピー', action: () => copyEntry(entry, false) },
-    { label: '✂ 切り取り', action: () => copyEntry(entry, true) },
+    { label: '📋 コピー', action: () => copyEntries([entry], false) },
+    { label: '✂ 切り取り', action: () => copyEntries([entry], true) },
     { sep: true },
-    { label: '📌 貼り付け', disabled: !clipboardItem, action: () => pasteInto(paneId, tab.path) },
+    { label: '📌 貼り付け', disabled: !hasFileClipboard, action: () => pasteInto(paneId, tab.path) },
     { sep: true },
     { label: '🗑 削除', action: () => deleteEntry(paneId, entry) },
     { sep: true },
@@ -1579,17 +1612,22 @@ function renderPane(paneId) {
     });
 
     tr.draggable = true;
-    tr.addEventListener('dragstart', event => {
-      if (marqueePointerDown) { event.preventDefault(); return; }
+    tr.addEventListener('dragstart', async event => {
+      event.preventDefault();
+      if (marqueePointerDown) return;
       cancelRenameClick();
-      selectEntry(paneId, tab, idx);
-      draggedEntry = entry;
-      event.dataTransfer.effectAllowed = 'copyMove';
-      event.dataTransfer.setData('application/x-yotsumado-path', entry.fullPath);
-    });
-    tr.addEventListener('dragend', () => {
-      draggedEntry = null;
-      document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+      if (!tab.selectedPaths.has(entry.fullPath)) selectEntry(paneId, tab, idx);
+      else setActivePane(paneId);
+      const paths = selectedEntries(tab).map(item => item.fullPath);
+      draggedPaths = paths;
+      try {
+        await window.api.startFileDrag(paths);
+      } catch (error) {
+        alert(`ドラッグを開始できませんでした: ${error.message}`);
+      } finally {
+        // OS側でドロップ／キャンセルした場合、DOMのdragendは発生しない。
+        if (draggedPaths === paths) clearFileDrag();
+      }
     });
     if (entry.isDir) setupFileDrop(tr, paneId, entry.fullPath);
     tbody.appendChild(tr);
@@ -1901,8 +1939,7 @@ function onKeyDown(e) {
   }
   if (e.ctrlKey && (key === 'c' || key === 'x')) {
     e.preventDefault();
-    const entry = selectedEntry(tab);
-    if (entry) copyEntry(entry, key === 'x');
+    copyEntries(selectedEntries(tab), key === 'x');
     return;
   }
   if (e.ctrlKey && key === 'v') { e.preventDefault(); pasteInto(activePaneId, tab.path); return; }
