@@ -323,7 +323,8 @@ textarea,
 }
 .tab-del-unlocked:hover { background: #ff4466; color: #fff; }
 
-/* Address bar */
+/* Pane controls and full-width address row */
+.pane-toolbar,
 .addr-bar {
   height: var(--header-h);
   display: flex;
@@ -335,6 +336,13 @@ textarea,
   flex-shrink: 0;
 }
 
+.pane-toolbar {
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: none;
+}
+
+.pane-toolbar button,
 .addr-bar button {
   background: none;
   border: none;
@@ -344,23 +352,23 @@ textarea,
   border-radius: 3px;
   font-size: 13px;
 }
-.addr-bar button:hover { background: var(--bg4); color: var(--text); }
-.addr-bar button:disabled { opacity: 0.3; cursor: default; }
+.pane-toolbar button:hover, .addr-bar button:hover { background: var(--bg4); color: var(--text); }
+.pane-toolbar button:disabled { opacity: 0.3; cursor: default; }
 .addr-bar .copy-path {
   flex-shrink: 0;
   width: 28px;
   padding: 0;
   font-size: 15px;
 }
-.addr-bar .delete-selected {
+.pane-toolbar .delete-selected {
   flex-shrink: 0;
   min-width: 52px;
   color: #d52b43;
 }
-.addr-bar .delete-selected:not(:disabled):hover { background: #d52b43; color: #fff; }
+.pane-toolbar .delete-selected:not(:disabled):hover { background: #d52b43; color: #fff; }
 
 .pane-search {
-  width: clamp(72px, 20%, 150px);
+  flex: 1;
   min-width: 60px;
   padding: 3px 7px;
   border: 1px solid var(--border);
@@ -382,6 +390,7 @@ textarea,
 
 .addr-input {
   flex: 1;
+  min-width: 0;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -396,6 +405,7 @@ textarea,
 /* パスのブレッドクラム表示 */
 .addr-breadcrumb {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   background: var(--bg);
@@ -536,7 +546,6 @@ textarea,
 .file-name-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .col-size  { width: clamp(65px, var(--col-size-w, 90px), 25cqw); text-align: right; color: var(--text2); font-size: 11px; font-family: 'Consolas', monospace; }
-.col-type  { width: clamp(90px, var(--col-type-w, 120px), 30cqw); color: var(--text2); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 .col-mtime { width: clamp(140px, var(--col-mtime-w, 140px), 45cqw); color: var(--text2); font-size: 11px; font-family: 'Consolas', monospace; }
 
 .file-table.view-list thead,
@@ -560,7 +569,6 @@ textarea,
 }
 .file-table.view-list td.col-name { flex: 1; max-width: none; min-width: 0; }
 .file-table.view-list .col-size,
-.file-table.view-list .col-type,
 .file-table.view-list .col-mtime { display: none; }
 
 .file-table.view-large tbody { grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); }
@@ -582,7 +590,6 @@ textarea,
 .file-table.view-large .file-icon.native-file-icon { width: 48px; height: 48px; }
 .file-table.view-large .file-name-text { width: 100%; text-align: center; white-space: normal; line-height: 1.2; max-height: 30px; }
 .file-table.view-large .col-size,
-.file-table.view-large .col-type,
 .file-table.view-large .col-mtime { display: none; }
 
 .pane-status {
