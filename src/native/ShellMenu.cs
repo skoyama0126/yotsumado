@@ -13,6 +13,7 @@ internal sealed class ShellMenu : Form
     private IContextMenu3 menu3;
     private const uint FirstCommand = 1;
     private const uint RenameCommand = 0x7000;
+    private const uint ShopFilePath = 2;
 
     [STAThread]
     private static int Main(string[] args)
@@ -20,17 +21,24 @@ internal sealed class ShellMenu : Form
         Console.OutputEncoding = Encoding.UTF8;
         try
         {
-            if (args.Length == 2 && (args[0] == "clipboard-copy" || args[0] == "clipboard-cut"))
+            if (args.Length == 1 && (args[0] == "clipboard-copy" || args[0] == "clipboard-cut"))
             {
-                string file = Path.GetFullPath(args[1]);
-                if (!File.Exists(file) && !Directory.Exists(file)) throw new FileNotFoundException(file);
+                var files = new System.Collections.Generic.List<string>();
+                string line;
+                while ((line = Console.ReadLine()) != null)
+                {
+                    string file = Path.GetFullPath(Encoding.UTF8.GetString(Convert.FromBase64String(line)));
+                    if (!File.Exists(file) && !Directory.Exists(file)) throw new FileNotFoundException(file);
+                    files.Add(file);
+                }
+                if (files.Count == 0) throw new ArgumentException("No files selected.");
                 DataObject data = new DataObject();
-                data.SetData(DataFormats.FileDrop, new string[] { file });
+                data.SetData(DataFormats.FileDrop, files.ToArray());
                 data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(args[0] == "clipboard-cut" ? 2 : 1)));
                 Clipboard.SetDataObject(data, true);
                 return 0;
             }
-            if (args.Length == 2 && args[0] == "clipboard-read")
+            if (args.Length == 1 && args[0] == "clipboard-read")
             {
                 IDataObject data = Clipboard.GetDataObject();
                 if (data == null || !data.GetDataPresent(DataFormats.FileDrop)) return 0;
@@ -39,6 +47,13 @@ internal sealed class ShellMenu : Form
                 Console.WriteLine(bytes.Length >= 4 && BitConverter.ToInt32(bytes, 0) == 2 ? "cut" : "copy");
                 foreach (string file in (string[])data.GetData(DataFormats.FileDrop))
                     Console.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(file)));
+                return 0;
+            }
+            if (args.Length == 2 && args[0] == "properties")
+            {
+                Application.EnableVisualStyles();
+                using (ShellMenu host = new ShellMenu(false))
+                    host.ShowProperties(Path.GetFullPath(args[1]));
                 return 0;
             }
             if ((args.Length != 2 && !(args.Length == 3 && args[2] == "--diagnostic")) || (args[0] != "item" && args[0] != "background"))
@@ -152,6 +167,11 @@ internal sealed class ShellMenu : Form
                 }
                 finally { Marshal.FreeHGlobal(verbBuffer); }
             }
+            if (string.Equals(commandVerb, "properties", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("properties");
+                return;
+            }
             CMINVOKECOMMANDINFOEX invoke = new CMINVOKECOMMANDINFOEX();
             invoke.cbSize = Marshal.SizeOf(typeof(CMINVOKECOMMANDINFOEX));
             // Unicode + synchronous invocation so the host survives in-process operations.
@@ -169,11 +189,7 @@ internal sealed class ShellMenu : Form
                 Console.WriteLine(commandVerb);
             }
             // Some extensions create modeless dialogs; keep their STA message pump alive.
-            while (HasOwnedWindow())
-            {
-                Application.DoEvents();
-                System.Threading.Thread.Sleep(30);
-            }
+            WaitForOwnedWindows(0);
         }
         finally
         {
@@ -186,14 +202,45 @@ internal sealed class ShellMenu : Form
         }
     }
 
-    private bool HasOwnedWindow()
+    private void ShowProperties(string target)
+    {
+        // Windows may create the property sheet asynchronously. Keep the STA
+        // alive until the sheet appears and until the user closes it.
+        if (!SHObjectProperties(Handle, ShopFilePath, target, null))
+            throw new InvalidOperationException("Could not open Windows properties for " + target);
+        WaitForOwnedWindows(3000, true);
+    }
+
+    private void WaitForOwnedWindows(int initialWaitMilliseconds, bool dialogsOnly = false)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        bool appeared = false;
+        while (true)
+        {
+            Application.DoEvents();
+            if (HasOwnedWindow(dialogsOnly)) appeared = true;
+            else if (appeared || timer.ElapsedMilliseconds >= initialWaitMilliseconds) break;
+            System.Threading.Thread.Sleep(30);
+        }
+    }
+
+    private bool HasOwnedWindow(bool dialogsOnly)
     {
         bool found = false;
         uint process = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
         EnumWindows(delegate(IntPtr window, IntPtr unused) {
             uint owner;
             GetWindowThreadProcessId(window, out owner);
-            if (window != Handle && owner == process && IsWindowVisible(window)) found = true;
+            if (window != Handle && owner == process && IsWindowVisible(window))
+            {
+                if (!dialogsOnly) found = true;
+                else
+                {
+                    StringBuilder className = new StringBuilder(256);
+                    GetClassName(window, className, className.Capacity);
+                    if (className.ToString() == "#32770") found = true;
+                }
+            }
             return true;
         }, IntPtr.Zero);
         return found;
@@ -265,6 +312,8 @@ internal sealed class ShellMenu : Form
     [DllImport("ole32.dll")] private static extern int OleFlushClipboard();
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHParseDisplayName(string name, IntPtr bind, out IntPtr pidl, uint attributes, out uint result);
     [DllImport("shell32.dll")] private static extern int SHBindToParent(IntPtr pidl, ref Guid iid, out IShellFolder parent, out IntPtr child);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool SHObjectProperties(IntPtr hwnd, uint objectType, string objectName, string propertyPage);
     [DllImport("user32.dll")] private static extern IntPtr CreatePopupMenu();
     [DllImport("user32.dll")] private static extern bool DestroyMenu(IntPtr menu);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool AppendMenu(IntPtr menu, uint flags, UIntPtr id, string text);
@@ -275,4 +324,5 @@ internal sealed class ShellMenu : Form
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowProc callback, IntPtr data);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder className, int maxCount);
 }

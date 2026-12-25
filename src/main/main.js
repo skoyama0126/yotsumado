@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, Menu, dialog, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, dialog, clipboard, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -11,6 +11,7 @@ const { UndoHistory } = require('./undo-history');
 app.setPath('userData', path.join(app.getPath('appData'), 'myexplorer'));
 const windowStatePath = path.join(app.getPath('userData'), 'window-state.json');
 const fileIconCache = new Map();
+const dragIcon = nativeImage.createFromPath(path.join(__dirname, '../../build/icon.ico')).resize({ width: 32, height: 32 });
 const undoHistory = new UndoHistory(target => shell.trashItem(target));
 
 // shell.trashItemは復元先を返さないため、操作前後の$Iメタデータ差分から
@@ -94,16 +95,27 @@ let shellMenuRunning = false;
 const transferOperations = new Map();
 const directoryWatchers = new Map();
 const watchedSenders = new Set();
-function clipboardHelper(mode, target = '.') {
+function clipboardHelper(mode, paths = []) {
   const helper = app.isPackaged
     ? path.join(process.resourcesPath, 'native', 'Yotsumado.ShellMenu.exe')
     : path.join(__dirname, '../../build/native/Yotsumado.ShellMenu.exe');
-  return new Promise((resolve, reject) => execFile(helper, [mode, target],
-    { windowsHide: true, encoding: 'utf8' }, (error, stdout, stderr) =>
-      error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout.replace(/^\uFEFF/, '').trim())));
+  // 大量選択でもWindowsのコマンドライン長の上限を超えないよう標準入力で渡す。
+  const input = paths.map(file => Buffer.from(file, 'utf8').toString('base64')).join('\n');
+  return new Promise((resolve, reject) => {
+    const child = execFile(helper, [mode], { windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => error
+        ? reject(new Error(stderr.trim() || error.message))
+        : resolve(stdout.replace(/^\uFEFF/, '').trim()));
+    child.stdin.on('error', reject);
+    child.stdin.end(input);
+  });
 }
-ipcMain.handle('write-file-clipboard', async (_, source, cut) => {
-  try { await clipboardHelper(cut ? 'clipboard-cut' : 'clipboard-copy', source); return { ok: true }; }
+ipcMain.handle('write-file-clipboard', async (_, paths, cut) => {
+  if (!Array.isArray(paths) || !paths.length ||
+      !paths.every(file => typeof file === 'string' && path.isAbsolute(file) && !file.includes('\0'))) {
+    return { error: 'クリップボードに保存するパスが不正です' };
+  }
+  try { await clipboardHelper(cut ? 'clipboard-cut' : 'clipboard-copy', paths); return { ok: true }; }
   catch (error) { return { error: error.message }; }
 });
 ipcMain.handle('read-file-clipboard', async () => {
@@ -126,8 +138,19 @@ ipcMain.handle('show-shell-menu', async (_, targetPath, background) => {
     return await new Promise(resolve => {
       execFile(helper, [background ? 'background' : 'item', targetPath],
         { windowsHide: true, encoding: 'utf8' }, (error, stdout, stderr) => {
-          if (error) resolve({ error: stderr.trim() || error.message });
-          else resolve({ action: stdout.replace(/^\uFEFF/, '').trim() });
+          if (error) {
+            resolve({ error: stderr.trim() || error.message });
+            return;
+          }
+          const action = stdout.replace(/^\uFEFF/, '').trim();
+          if (action === 'properties') {
+            // The property sheet has its own lifetime and must not lock the menu.
+            execFile(helper, ['properties', targetPath], { windowsHide: true, encoding: 'utf8' },
+              (propertyError, _, propertyStderr) => {
+                if (propertyError) dialog.showErrorBox('プロパティを表示できませんでした', propertyStderr.trim() || propertyError.message);
+              });
+          }
+          resolve({ action });
         });
     });
   } finally { shellMenuRunning = false; }
@@ -251,6 +274,14 @@ ipcMain.handle('get-file-icon', async (_, filePath, size = 'small') => {
     }
     return fileIconCache.get(cacheKey);
   } catch (_) { return null; }
+});
+
+ipcMain.handle('start-file-drag', (event, paths) => {
+  if (!Array.isArray(paths) || !paths.length ||
+      !paths.every(file => typeof file === 'string' && path.isAbsolute(file) && !file.includes('\0'))) {
+    throw new Error('ドラッグするパスが不正です');
+  }
+  event.sender.startDrag({ file: paths[0], files: paths, icon: dragIcon });
 });
 
 ipcMain.handle('copy-text', (_, text) => {

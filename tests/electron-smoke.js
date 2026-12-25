@@ -7,12 +7,18 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yotsumado-ui-'));
 app.setPath('userData', root);
 const calls = [];
 const transferRequests = [];
+const fileDrags = [];
+ipcMain.handle('start-file-drag', (_, paths) => { fileDrags.push(paths); });
 ipcMain.handle('delete-path', (_, file) => {
   calls.push(['delete-path', file]);
   return file.endsWith('folder-003') ? { error: 'test permission error' } : { ok: true };
 });
 let fileClipboard = { paths: [], cut: false };
-ipcMain.handle('write-file-clipboard', (_, file, cut) => { fileClipboard = { paths: [file], cut }; return { ok: true }; });
+ipcMain.handle('write-file-clipboard', async (_, paths, cut) => {
+  await new Promise(resolve => setTimeout(resolve, 30));
+  fileClipboard = { paths, cut };
+  return { ok: true };
+});
 ipcMain.handle('read-file-clipboard', () => fileClipboard);
 ipcMain.handle('watch-directories', () => ({ ok: true }));
 ipcMain.handle('transfer-path', (event, request) => {
@@ -93,13 +99,22 @@ app.whenReady().then(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', {key:'v',ctrlKey:true,bubbles:true}));
       await wait();
       const drag = new DataTransfer();
+      const secondRow = document.querySelectorAll('#pane-0 tbody tr')[1];
+      secondRow.dispatchEvent(new MouseEvent('click', {bubbles:true,ctrlKey:true}));
+      const externalDrag = new DragEvent('dragstart', {dataTransfer:drag,bubbles:true,cancelable:true});
+      secondRow.dispatchEvent(externalDrag);
+      check(externalDrag.defaultPrevented, 'browser drag was not replaced by native drag');
+      await wait();
+      check(!draggedPaths, 'canceled native drag left a pending transfer');
+      check(!document.querySelector('.drop-target'), 'drop highlight remained');
+      document.querySelectorAll('#pane-0 tbody tr')[110].click();
       document.querySelectorAll('#pane-0 tbody tr')[110].dispatchEvent(new DragEvent('dragstart', {dataTransfer:drag,bubbles:true}));
       document.querySelector('#pane-2 .file-list-wrap').dispatchEvent(new DragEvent('drop', {dataTransfer:drag,bubbles:true,cancelable:true}));
       await wait();
       document.querySelectorAll('#pane-0 tbody tr')[110].dispatchEvent(new DragEvent('dragstart', {dataTransfer:drag,bubbles:true}));
       document.querySelector('#pane-3 .file-list-wrap').dispatchEvent(new DragEvent('drop', {dataTransfer:drag,bubbles:true,cancelable:true,shiftKey:true}));
       await wait();
-      const conflictTransfer = transferWithUi('C:\\conflict.txt', 'C:\\', false);
+      const conflictTransfer = transferWithUi('C:\\\\conflict.txt', 'C:\\\\', false);
       await wait();
       check(document.querySelector('#choice-dialog-overlay').style.display === 'flex', 'conflict choices were not shown');
       document.querySelectorAll('#choice-dialog-buttons button')[1].click();
@@ -121,6 +136,11 @@ app.whenReady().then(async () => {
       check(document.querySelector('.native-file-icon'), 'native file icon missing');
       return 'scroll, double click, sidebar preview, rename, keyboard copy, drag copy/move, image preview';
     })()`);
+    if (fileDrags.length !== 3 || fileDrags[0].length !== 2 || !fileDrags[0].some(p => p.endsWith('sample.txt')) ||
+        !fileDrags[0].some(p => p.endsWith('folder-001')) || fileDrags.slice(1).some(paths => paths.length !== 1)) {
+      throw Error('Wrong native drag paths: ' + JSON.stringify(fileDrags));
+    }
+    console.log('PASS: native file drag, multi-selection, cancellation and pane copy/move');
     if (calls.filter(c => c[0] === 'copy-path').length !== 3 || calls.filter(c => c[0] === 'move-path').length !== 1 ||
         !calls.some(c => c[0] === 'rename-path' && c[2] === 'renamed.md')) throw Error('Incorrect IPC calls: ' + JSON.stringify(calls));
     if (!transferRequests.some(request => request.source.endsWith('conflict.txt') && request.conflict === 'rename')) {
@@ -136,6 +156,9 @@ app.whenReady().then(async () => {
       const click = (i, flags = {}) => rows()[i].dispatchEvent(new MouseEvent('click', {bubbles:true, ...flags}));
       const tab = panes[0].activeTab;
       const checkboxes = () => document.querySelectorAll('#pane-0 .entry-select');
+      setActivePane(0);
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
+      document.querySelector('#pane-0 .file-list-wrap').scrollTop = 0;
       checkboxes()[0].click(); checkboxes()[2].click();
       check(selectedEntries(tab).length === 2, 'checkbox multiselect failed');
       check(document.querySelector('#pane-0 .delete-selected').textContent.includes('2件'), 'delete button count missing');
@@ -155,6 +178,7 @@ app.whenReady().then(async () => {
       }));
       document.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }));
       check(selectedEntries(tab).length === 3, 'drag rectangle selection failed');
+      await new Promise(resolve => setTimeout(resolve, 0));
       document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
       click(1); click(3, {ctrlKey:true});
       check(selectedEntries(tab).length === 2, 'Ctrl multiselect failed');
@@ -228,6 +252,45 @@ app.whenReady().then(async () => {
     const deleted = calls.filter(c => c[0] === 'delete-path');
     if (deleted.length !== 2 || !deleted[0][1].endsWith('folder-001') || !deleted[1][1].endsWith('folder-003')) throw Error('Wrong deletion targets: ' + JSON.stringify(deleted));
     console.log('PASS: multiple selection, range, select all, sorting, right click, canceled deletion, partial failure');
+    const beforePaste = transferRequests.length;
+    await win.webContents.executeJavaScript(`(async () => {
+      const rows = () => document.querySelectorAll('#pane-0 tbody tr');
+      const key = key => document.dispatchEvent(new KeyboardEvent('keydown', {key,ctrlKey:true,bubbles:true}));
+      const waitForPaste = async () => {
+        for (let i = 0; pasteRunning && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 20));
+        if (pasteRunning) throw Error('paste timed out');
+      };
+      const choose = label => {
+        const item = [...document.querySelectorAll('#ctx-menu .ctx-item')].find(el => el.textContent.includes(label));
+        if (!item) throw Error('Missing clipboard menu item ' + label);
+        item.click();
+      };
+      rows()[1].click();
+      rows()[3].dispatchEvent(new MouseEvent('click', {ctrlKey:true,bubbles:true}));
+      key('x');
+      setActivePane(1);
+      key('v');
+      await waitForPaste();
+      rows()[1].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}));
+      choose('コピー');
+      document.querySelector('#pane-2 .file-list-wrap').dispatchEvent(new MouseEvent('contextmenu', {altKey:true,bubbles:true,cancelable:true}));
+      choose('貼り付け');
+      await waitForPaste();
+      rows()[3].dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}));
+      choose('切り取り');
+      setActivePane(3);
+      key('v');
+      await waitForPaste();
+      setActivePane(0);
+      key('c');
+      setActivePane(1);
+      key('v');
+      await waitForPaste();
+    })()`);
+    const pasted = transferRequests.slice(beforePaste).map(r => [path.basename(r.source), r.move]);
+    const expected = [true, false, true, false].flatMap(move => [['folder-001', move], ['folder-003', move]]);
+    if (JSON.stringify(pasted) !== JSON.stringify(expected)) throw Error('Wrong clipboard transfers: ' + JSON.stringify(pasted));
+    console.log('PASS: multi-file cut/copy and immediate paste via keyboard and context menu');
     await win.webContents.executeJavaScript(`(async () => {
       const check = (v, m) => { if (!v) throw Error(m); };
       const delay = () => new Promise(resolve => setTimeout(resolve, 700));
@@ -265,7 +328,7 @@ app.whenReady().then(async () => {
       address.value = '"C:\\\\folder-001"';
       address.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true}));
       await delay();
-      check(panes[0].activeTab.path === 'C:\\folder-001', 'quoted address path was not resolved');
+      check(panes[0].activeTab.path === 'C:\\\\folder-001', 'quoted address path was not resolved');
     })()`);
     if (!calls.some(c => c[0] === 'rename-path' && c[2] === 'inline-renamed.txt') || calls.filter(c => c[0] === 'delete-path').length !== 2) throw Error('Inline rename or editing key isolation failed');
     console.log('PASS: rename click, extension, Enter/Escape, double click, Backspace history and editing key isolation');

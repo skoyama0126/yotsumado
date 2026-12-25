@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
-  writeFileClipboard: (p, cut) => ipcRenderer.invoke('write-file-clipboard', p, cut),
+  writeFileClipboard: (paths, cut) => ipcRenderer.invoke('write-file-clipboard', paths, cut),
   readFileClipboard: () => ipcRenderer.invoke('read-file-clipboard'),
   showShellMenu: (p, background) => ipcRenderer.invoke('show-shell-menu', p, background),
   renamePath: (p, name) => ipcRenderer.invoke('rename-path', p, name),
@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   readText:      (p) => ipcRenderer.invoke('read-text', p),
   readImage:     (p) => ipcRenderer.invoke('read-image', p),
   getFileIcon:   (p, size) => ipcRenderer.invoke('get-file-icon', p, size),
+  startFileDrag: paths => ipcRenderer.invoke('start-file-drag', paths),
   copyText:      text => ipcRenderer.invoke('copy-text', text),
   setZoomFactor: factor => webFrame.setZoomFactor(factor),
   resolvePath:   input => ipcRenderer.invoke('resolve-path', input),
