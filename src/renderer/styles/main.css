@@ -326,10 +326,9 @@ textarea,
 /* Pane controls and full-width address row */
 .pane-toolbar,
 .addr-bar {
-  height: var(--header-h);
   display: flex;
   align-items: center;
-  padding: 0 8px;
+  padding: 2px 8px 5px;
   gap: 6px;
   background: var(--bg3);
   border-bottom: 1px solid var(--border);
@@ -337,6 +336,7 @@ textarea,
 }
 
 .pane-toolbar {
+  padding-block: 5px 2px;
   gap: 4px;
   overflow-x: auto;
   border-bottom: none;
@@ -344,6 +344,7 @@ textarea,
 
 .pane-toolbar button,
 .addr-bar button {
+  white-space: nowrap;
   background: none;
   border: none;
   color: var(--text2);
@@ -367,6 +368,7 @@ textarea,
 }
 .pane-toolbar .delete-selected:not(:disabled):hover { background: #d52b43; color: #fff; }
 
+.pane-search, .view-mode-select { min-height: 24px; }
 .pane-search {
   flex: 1;
   min-width: 60px;

@@ -372,6 +372,10 @@ app.whenReady().then(async () => {
         const paneBounds = pane.getBoundingClientRect();
         const tools = pane.querySelector('.pane-toolbar').getBoundingClientRect();
         const pathBox = pane.querySelector('.addr-breadcrumb').getBoundingClientRect();
+        for (const field of pane.querySelectorAll('.view-mode-select, .pane-search')) {
+          const gap = pathBox.top - field.getBoundingClientRect().bottom;
+          check(gap >= 0 && gap <= 6, 'unexpected gap above path: ' + gap);
+        }
         const copy = pane.querySelector('.copy-path').getBoundingClientRect();
         check(pathBox.top >= tools.bottom && pathBox.left - paneBounds.left <= 10, 'path is not below toolbar');
         check(pathBox.width > paneBounds.width - 60 && copy.right <= paneBounds.right &&
