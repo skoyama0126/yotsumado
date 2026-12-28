@@ -74,10 +74,12 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
-    title: 'ヨツマド',
+    title: `ヨツマド (ver.${app.getVersion()})`,
     icon: path.join(__dirname, '../../build/icon.ico'),
   });
   win.removeMenu();
+  // index.html のタイトルでバージョン付きのウィンドウ名が上書きされるのを防ぐ。
+  win.on('page-title-updated', event => event.preventDefault());
   if (savedBounds.maximized) win.maximize();
   win.on('close', () => {
     const bounds = win.isMaximized() ? win.getNormalBounds() : win.getBounds();

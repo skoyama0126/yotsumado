@@ -5,7 +5,7 @@
 ## 対応環境・インストール
 
 - **Windows専用（64bit / x64）**です。macOS・Linuxには対応していません。
-- 配布用インストーラー：[Yotsumado-Setup-1.0.11-win-x64.exe](releases/Yotsumado-Setup-1.0.11-win-x64.exe)
+- 配布用インストーラー：[Yotsumado-Setup-1.0.12-win-x64.exe](releases/Yotsumado-Setup-1.0.12-win-x64.exe)
 - ダウンロードしたexeを実行してインストールしてください。配布版の利用にNode.jsは不要です。
 - ファイル名の `win` はWindows用、`x64` は64bit版を表します。
 
@@ -43,7 +43,7 @@ npm start
 
 ```bash
 npm run build
-# → dist/Yotsumado-Setup-1.0.11-win-x64.exe が生成されます
+# → dist/Yotsumado-Setup-1.0.12-win-x64.exe が生成されます
 ```
 
 ---
@@ -62,7 +62,7 @@ npm run build
 | Ctrl + クリック | 選択を追加・解除 |
 | Shift + クリック | 範囲選択（Ctrl + Shiftで範囲を追加） |
 | 複数選択後に選択した行を右クリック | まとめてコピー・切り取り・ゴミ箱へ移動 |
-| アドレスバーの「削除」ボタン | 選択した項目を確認後にまとめてゴミ箱へ移動 |
+| 各ペイン下部の「削除」ボタン | 選択した項目を確認後にまとめてゴミ箱へ移動 |
 | ダブルクリック | フォルダを開く / ファイルを既定アプリで開く |
 | 別ペインへドラッグ＆ドロップ | コピー（フォルダ行へ落とすとそのフォルダ内へコピー） |
 | Shift + ドラッグ＆ドロップ | 移動 |

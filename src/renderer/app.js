@@ -30,10 +30,16 @@ let previewOpen  = localStorage.getItem('previewOpen') !== 'false';
 let previewRequest = 0;
 let draggedPaths = null;
 let marqueePointerDown = false;
-let renameClickTimer = null;
+let inlineRename = null;
 function cancelRenameClick() {
-  clearTimeout(renameClickTimer);
-  renameClickTimer = null;
+  if (!inlineRename?.timer) return;
+  clearTimeout(inlineRename.timer);
+  endInlineRename(inlineRename);
+}
+
+function endInlineRename(edit) {
+  if (inlineRename === edit) inlineRename = null;
+  if (edit.refreshPending && edit.tab.path === edit.path) return reloadTab(edit.paneId, edit.tab);
 }
 let toolPaths    = JSON.parse(localStorage.getItem('toolPaths') || '{}'); // 外部ツールのexeパス（サクラエディタ等）
 let hasFileClipboard = false;
@@ -342,8 +348,18 @@ async function refreshPane(paneId) {
   await reloadTab(paneId, tab);
 }
 
+// 自動更新で行を作り直すと、編集中の入力欄やクリック待ちのラベルが消える。
+function deferRenameRefresh(tab) {
+  if (inlineRename?.tab !== tab || inlineRename.path !== tab.path) return false;
+  inlineRename.refreshPending = true;
+  return true;
+}
+
 async function reloadTab(paneId, tab) {
-  const result = await window.api.readDir(tab.path);
+  if (deferRenameRefresh(tab)) return;
+  const path = tab.path;
+  const result = await window.api.readDir(path);
+  if (tab.path !== path || deferRenameRefresh(tab)) return;
   if (result?.error) return;
   tab.entries = result || [];
   const paths = new Set(tab.entries.map(entry => entry.fullPath));
@@ -480,10 +496,10 @@ function updateSelectionControls(paneId, tab) {
   const deleteButton = pane.querySelector('.delete-selected');
   if (deleteButton) {
     deleteButton.disabled = count === 0;
-    deleteButton.textContent = count > 0 ? `🗑 ${count}件` : '🗑 削除';
+    deleteButton.textContent = count > 0 ? `🗑 ${count}件を削除` : '🗑 削除';
     deleteButton.title = count > 0 ? `選択した${count}件をゴミ箱へ移動` : '削除する項目を選択してください';
   }
-  const status = pane.querySelector('.pane-status');
+  const status = pane.querySelector('.pane-status-text');
   if (status) {
     const selected = selectedEntries(tab);
     const selectedBytes = selected.reduce((sum, entry) => sum + (entry.isDir ? 0 : entry.size || 0), 0);
@@ -630,8 +646,21 @@ async function renameEntry(paneId, entry) {
   await refreshPane(paneId);
 }
 
-function startInlineRename(paneId, tab, entry, label, row) {
-  if (!label.isConnected || selectedEntry(tab)?.fullPath !== entry.fullPath || activePaneId !== paneId) return;
+function scheduleInlineRename(paneId, tab, entry, label, row) {
+  const edit = { paneId, tab, path: tab.path, entry, label, row, refreshPending: false };
+  edit.timer = setTimeout(() => startInlineRename(edit), 600);
+  inlineRename = edit;
+}
+
+function startInlineRename(edit) {
+  const { paneId, tab, entry, label, row } = edit;
+  if (inlineRename !== edit) return;
+  clearTimeout(edit.timer);
+  edit.timer = null;
+  if (!label.isConnected || tab.selectedPaths.size !== 1 || !tab.selectedPaths.has(entry.fullPath) || activePaneId !== paneId) {
+    endInlineRename(edit);
+    return;
+  }
   const input = document.createElement('input');
   input.className = 'file-rename-input';
   input.value = entry.name;
@@ -639,31 +668,43 @@ function startInlineRename(paneId, tab, entry, label, row) {
   row.draggable = false;
   label.replaceWith(input);
   let finished = false;
+  let composing = false;
   const finish = async commit => {
     if (finished) return;
     finished = true;
-    const name = input.value;
+    const name = input.value.trim();
     input.replaceWith(label);
     row.draggable = true;
-    if (!commit || name === entry.name) return;
+    if (!commit || !name || name === entry.name) return endInlineRename(edit);
     try {
       const result = await window.api.renamePath(entry.fullPath, name);
-      if (result.error) { alert(`名前の変更に失敗しました: ${result.error}`); return; }
-      await refreshPane(paneId);
-    } catch (error) { alert(`名前の変更に失敗しました: ${error.message}`); }
+      if (result.error) throw new Error(result.error);
+      edit.refreshPending = true;
+    } catch (error) {
+      alert(`名前の変更に失敗しました: ${error.message}`);
+    } finally {
+      await endInlineRename(edit);
+    }
   };
   ['click', 'dblclick', 'contextmenu', 'mousedown'].forEach(type => input.addEventListener(type, event => event.stopPropagation()));
+  input.addEventListener('compositionstart', () => { composing = true; });
+  input.addEventListener('compositionend', () => {
+    composing = false;
+    if (document.activeElement !== input) finish(true);
+  });
   input.addEventListener('keydown', event => {
     event.stopPropagation();
+    if (composing || event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter' || event.key === 'Escape') {
       event.preventDefault();
       finish(event.key === 'Enter');
     }
   });
-  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('blur', () => { if (!composing) finish(true); });
   input.focus();
   const dot = entry.isDir ? -1 : entry.name.lastIndexOf('.');
   input.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
+  return input;
 }
 
 function clearFileDrag() {
@@ -1246,7 +1287,7 @@ function renderAllPanes() {
 
 // ── 1ペイン描画 ──────────────────────────────────────
 function renderPane(paneId) {
-  cancelRenameClick();
+  if (inlineRename?.paneId === paneId) cancelRenameClick();
   const pane    = panes[paneId];
   const el      = document.getElementById(`pane-${paneId}`);
   const tab     = pane.activeTab;
@@ -1341,13 +1382,11 @@ function renderPane(paneId) {
     if (result?.error) alert(`パスをコピーできませんでした: ${result.error}`);
     else showToast('現在のパスをコピーしました');
   });
-  const btnDeleteSelected = makeBtn('🗑 削除', () => deleteEntries(paneId, selectedEntries(tab)));
   btnCopyPath.className = 'copy-path';
   // パス編集中のblurによる再描画で、コピーのクリックが消えないようにする。
   btnCopyPath.addEventListener('mousedown', event => event.preventDefault());
   btnCopyPath.title = '現在のパスをコピー';
   btnCopyPath.setAttribute('aria-label', '現在のパスをコピー');
-  btnDeleteSelected.className = 'delete-selected';
   btnBack.disabled = tab.historyIdx <= 0;
   btnFwd.disabled  = tab.historyIdx >= tab.history.length - 1;
   btnRefresh.title   = '更新';
@@ -1444,7 +1483,7 @@ function renderPane(paneId) {
     input.select();
   });
 
-  toolbar.append(btnBack, btnFwd, btnUp, btnRefresh, btnNewFolder, viewSelect, searchInput, btnDeleteSelected);
+  toolbar.append(btnBack, btnFwd, btnUp, btnRefresh, btnNewFolder, viewSelect, searchInput);
 
   // ─ パスとコピーを専用の行に配置 ─
   const addr = document.createElement('div');
@@ -1586,10 +1625,13 @@ function renderPane(paneId) {
     tr.addEventListener('click', async (e) => {
       e.stopPropagation();
       cancelRenameClick();
-      const renameClick = selectedEntry(tab)?.fullPath === entry.fullPath &&
+      const renameClick = tab.selectedPaths.size === 1 && tab.selectedPaths.has(entry.fullPath) &&
         e.target === name && e.detail === 1 && !e.ctrlKey && !e.shiftKey && !e.altKey;
       selectEntry(paneId, tab, idx, e);
-      if (renameClick) renameClickTimer = setTimeout(() => startInlineRename(paneId, tab, entry, name, tr), 600);
+      if (renameClick) {
+        scheduleInlineRename(paneId, tab, entry, name, tr);
+        return;
+      }
       await showPreview(entry);
     });
 
@@ -1654,10 +1696,11 @@ function renderPane(paneId) {
   el.appendChild(wrap);
   const status = document.createElement('div');
   status.className = 'pane-status';
-  const selected = selectedEntries(tab);
-  const selectedBytes = selected.reduce((sum, entry) => sum + (entry.isDir ? 0 : entry.size || 0), 0);
-  status.textContent = `${sorted.length}${tab.searchQuery ? ` / ${tab.entries.length}` : ''}項目` +
-    (selected.length ? ` ｜ ${selected.length}項目選択${selectedBytes ? ` (${formatSize(selectedBytes)})` : ''}` : '');
+  const statusText = document.createElement('span');
+  statusText.className = 'pane-status-text';
+  const btnDeleteSelected = makeBtn('🗑 削除', () => deleteEntries(paneId, selectedEntries(tab)));
+  btnDeleteSelected.className = 'delete-selected';
+  status.append(statusText, btnDeleteSelected);
   el.appendChild(status);
   wrap.scrollTop = tab.scrollTop || 0;
   updateSelectionControls(paneId, tab);
@@ -1861,10 +1904,21 @@ function togglePreview() {
 
 // ── キーボードショートカット ──────────────────────
 function onKeyDown(e) {
-  cancelRenameClick();
   const editingInput = e.target.matches?.('input:not([type="checkbox"]), textarea, [contenteditable="true"]');
   if (editingInput ||
       document.getElementById('input-dialog-overlay').style.display !== 'none') return;
+  // ダブルクリック判定中に入力が始まったら、最初の文字から編集欄に渡す。
+  if (inlineRename?.timer && e.key === 'Shift') return;
+  if (inlineRename?.timer && !e.ctrlKey && !e.altKey && !e.metaKey &&
+      ((e.key.length === 1 && e.key !== ' ') || e.key === 'Process')) {
+    const input = startInlineRename(inlineRename);
+    if (input && e.key !== 'Process') {
+      e.preventDefault();
+      input.setRangeText(e.key, input.selectionStart, input.selectionEnd, 'end');
+    }
+    return;
+  }
+  cancelRenameClick();
   const pane = panes[activePaneId];
   const tab  = pane?.activeTab;
   if (!tab) return;

@@ -339,11 +339,32 @@ app.whenReady().then(async () => {
       input.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
       check(!document.querySelector('.file-rename-input'), 'Escape did not cancel rename');
       textRow.querySelector('.file-name-text').dispatchEvent(new MouseEvent('click', {bubbles:true,detail:1}));
+      await refreshChangedDirectory(before);
       await delay();
       const commit = document.querySelector('.file-rename-input');
+      check(commit, 'refresh canceled pending rename');
+      commit.value = '編集中.txt';
+      commit.setSelectionRange(2, 2);
+      await refreshChangedDirectory(before);
+      check(commit.isConnected && document.activeElement === commit && commit.value === '編集中.txt' &&
+        commit.selectionStart === 2, 'directory refresh interrupted inline rename');
+      commit.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+      commit.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,isComposing:true}));
+      check(commit.isConnected, 'IME Enter submitted the filename');
+      commit.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
+      check(commit.isConnected, 'IME Escape canceled the filename');
+      commit.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
       commit.value = 'inline-renamed.txt';
       commit.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true}));
       await delay();
+      const quickRow = document.querySelectorAll('#pane-0 tbody tr')[110];
+      quickRow.click();
+      quickRow.querySelector('.file-name-text').dispatchEvent(new MouseEvent('click', {bubbles:true,detail:1}));
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'Shift',shiftKey:true,bubbles:true}));
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'A',shiftKey:true,bubbles:true,cancelable:true}));
+      const quick = document.querySelector('.file-rename-input');
+      check(quick && quick.value === 'A.txt' && quick.selectionStart === 1, 'first character lost before rename timer');
+      quick.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
       const folderRow = document.querySelectorAll('#pane-0 tbody tr')[95];
       folderRow.click();
       const label = folderRow.querySelector('.file-name-text');
@@ -363,7 +384,8 @@ app.whenReady().then(async () => {
       check(panes[0].activeTab.path === 'C:\\\\folder-001', 'quoted address path was not resolved');
     })()`);
     if (!calls.some(c => c[0] === 'rename-path' && c[2] === 'inline-renamed.txt') || calls.filter(c => c[0] === 'delete-path').length !== 2) throw Error('Inline rename or editing key isolation failed');
-    console.log('PASS: rename click, extension, Enter/Escape, double click, Backspace history and editing key isolation');
+    if (calls.filter(c => c[0] === 'rename-path').length !== 2) throw Error('Unexpected rename during editing');
+    console.log('PASS: inline rename, IME, directory updates, early typing, double click and editing key isolation');
     win.setSize(900, 900);
     await new Promise(resolve => setTimeout(resolve, 150));
     await win.webContents.executeJavaScript(`(() => {
@@ -377,6 +399,10 @@ app.whenReady().then(async () => {
           check(gap >= 0 && gap <= 6, 'unexpected gap above path: ' + gap);
         }
         const copy = pane.querySelector('.copy-path').getBoundingClientRect();
+        const remove = pane.querySelector('.pane-status .delete-selected').getBoundingClientRect();
+        check(remove.top >= pane.querySelector('.file-list-wrap').getBoundingClientRect().bottom &&
+          remove.bottom <= paneBounds.bottom + 1 && remove.right <= paneBounds.right + 1,
+          'delete button must stay in the footer away from copy');
         check(pathBox.top >= tools.bottom && pathBox.left - paneBounds.left <= 10, 'path is not below toolbar');
         check(pathBox.width > paneBounds.width - 60 && copy.right <= paneBounds.right &&
           copy.left >= pathBox.right && copy.top < pathBox.bottom, 'path and copy button do not fill one row');
