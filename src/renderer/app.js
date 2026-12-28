@@ -7,6 +7,10 @@
 
 // ── 定数 ──────────────────────────────────────────────
 const PANE_COUNT   = 4;
+const TAB_COLORS = new Map([
+  ['#e5484d', '赤'], ['#f58220', 'オレンジ'], ['#eab308', '黄'], ['#22a65a', '緑'],
+  ['#12a6ac', '青緑'], ['#3485ef', '青'], ['#9463ec', '紫'], ['#e65398', 'ピンク'],
+]);
 const IMAGE_EXTS   = new Set(['jpg','jpeg','png','gif','webp','bmp','svg']);
 const TEXT_EXTS    = new Set(['txt','md','js','ts','json','html','css','xml','csv','log','ini','cfg','bat','sh','py','java','c','cpp','h']);
 const SPECIAL_DIRS = { downloads: null, desktop: null };
@@ -66,7 +70,7 @@ function copyEntries(entries, cut) {
 
 /**
  * 1ペイン分の状態を管理
- * tabs: { id, path, label, locked, history, historyIdx, entries, sortCol, sortDir, selectedIdx }[]
+ * tabs: { id, path, label, customLabel, color, locked, history, historyIdx, entries, sortCol, sortDir, selectedIdx }[]
  */
 class Pane {
   constructor(id) {
@@ -82,6 +86,8 @@ class Pane {
       id: this._nextTabId++,
       path,
       label: labelOf(path),
+      customLabel: '',
+      color: '',
       locked: false,
       history: [path],
       historyIdx: 0,
@@ -130,7 +136,8 @@ function savePaneState() {
     activePaneId,
     panes: panes.map(pane => ({
       activeTabIndex: pane.tabs.findIndex(t => t.id === pane.activeTabId),
-      tabs: pane.tabs.map(t => ({ path: t.path, locked: t.locked, viewMode: t.viewMode })),
+      tabs: pane.tabs.map(({ path, locked, viewMode, customLabel, color }) =>
+        ({ path, locked, viewMode, customLabel, color })),
     })),
   };
   localStorage.setItem('paneState', JSON.stringify(state));
@@ -150,6 +157,8 @@ function restorePaneState() {
     pane._nextTabId = 0;
     ps.tabs.forEach(t => {
       const tab = pane.addTab(t.path);
+      if (typeof t.customLabel === 'string') tab.customLabel = t.customLabel.trim();
+      if (TAB_COLORS.has(t.color)) tab.color = t.color;
       tab.locked = !!t.locked;
       if (['details', 'list', 'large'].includes(t.viewMode)) tab.viewMode = t.viewMode;
     });
@@ -853,6 +862,7 @@ function showInputDialog(label, defaultValue) {
     function onOk()     { finish(field.value.trim() || null); }
     function onCancel() { finish(null); }
     function onKey(e) {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter')  { e.preventDefault(); finish(field.value.trim() || null); }
       if (e.key === 'Escape') { e.preventDefault(); finish(null); }
     }
@@ -1292,21 +1302,29 @@ function renderPane(paneId) {
   const el      = document.getElementById(`pane-${paneId}`);
   const tab     = pane.activeTab;
   const focused = paneId === activePaneId;
-  el.className  = `pane${focused ? ' focused' : ''}`;
+  el.className  = `pane${focused ? ' focused' : ''}${tab.color ? ' tinted' : ''}`;
+  // 色なしのタブに切り替えたときはテーマ既定の配色に戻す。
+  el.style.setProperty('--pane-color', tab.color);
   el.innerHTML  = '';
 
   // ─ タブバー ─
   const tabBar = document.createElement('div');
   tabBar.className = 'tab-bar';
+  const number = document.createElement('span');
+  number.className = 'pane-number';
+  number.textContent = String(paneId + 1);
+  number.title = `ペイン${paneId + 1}（${paneId + 1}キーで切替）`;
+  tabBar.appendChild(number);
 
   pane.tabs.forEach(t => {
     const tabEl = document.createElement('div');
     tabEl.className = `tab${t.id === pane.activeTabId ? ' active' : ''}`;
     tabEl.title = t.path;
+    if (t.color) tabEl.style.setProperty('--tab-color', t.color);
 
     const labelEl = document.createElement('span');
     labelEl.className = 'tab-label';
-    labelEl.textContent = t.label;
+    labelEl.textContent = t.customLabel || t.label;
 
     tabEl.appendChild(labelEl);
 
@@ -1377,10 +1395,23 @@ function renderPane(paneId) {
   const btnUp      = makeBtn('↑', () => goUp(paneId));
   const btnRefresh   = makeBtn('⟳', () => refreshPane(paneId));
   const btnNewFolder = makeBtn('＋', () => createNewFolder(paneId, tab.path));
+  let copyTimer;
+  function setCopied(copied) {
+    btnCopyPath.textContent = copied ? '✓' : '⧉';
+    btnCopyPath.classList.toggle('copied', copied);
+  }
   const btnCopyPath = makeBtn('⧉', async () => {
-    const result = await window.api.copyText(tab.path);
-    if (result?.error) alert(`パスをコピーできませんでした: ${result.error}`);
-    else showToast('現在のパスをコピーしました');
+    try {
+      const result = await window.api.copyText(tab.path);
+      if (result?.error) throw new Error(result.error);
+      showToast('現在のパスをコピーしました');
+      setCopied(true);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => setCopied(false), 1200);
+    } catch (error) {
+      setCopied(false);
+      alert(`パスをコピーできませんでした: ${error.message}`);
+    }
   });
   btnCopyPath.className = 'copy-path';
   // パス編集中のblurによる再描画で、コピーのクリックが消えないようにする。
@@ -1705,7 +1736,8 @@ function renderPane(paneId) {
   wrap.scrollTop = tab.scrollTop || 0;
   updateSelectionControls(paneId, tab);
 
-  // クリックでアクティブ化
+  // クリックの伝播を止める操作ボタンでも、操作先のペインを明示する。
+  el.onpointerdown = () => setActivePane(paneId);
   el.onclick = () => setActivePane(paneId);
 
   savePaneState();
@@ -1735,7 +1767,44 @@ function showTabCtxMenu(e, paneId, tabId) {
   const tab  = pane.tabs.find(t => t.id === tabId);
   if (!tab) return;
 
+  const palette = document.createElement('div');
+  palette.className = 'tab-palette';
+  palette.setAttribute('role', 'group');
+  palette.setAttribute('aria-label', 'タブの色');
+  palette.addEventListener('keydown', event => {
+    event.stopPropagation();
+    if (event.key === 'Escape') closeCtxMenu();
+  });
+  for (const [color, label] of [...TAB_COLORS, ['', '色なし']]) {
+    const swatch = makeBtn(color ? '' : '×', () => {
+      closeCtxMenu();
+      tab.color = color;
+      renderPane(paneId);
+    });
+    swatch.title = label;
+    swatch.setAttribute('aria-label', label);
+    swatch.setAttribute('aria-pressed', String(color === tab.color));
+    if (color) swatch.style.backgroundColor = color;
+    palette.appendChild(swatch);
+  }
+
   showCtxMenu(e.clientX, e.clientY, [
+    { content: palette },
+    {
+      label: '表示名を変更…',
+      action: async () => {
+        const name = await showInputDialog('タブの表示名', tab.customLabel || tab.label);
+        if (!name) return;
+        tab.customLabel = name;
+        renderPane(paneId);
+      }
+    },
+    {
+      label: '表示名を元に戻す',
+      disabled: !tab.customLabel,
+      action: () => { tab.customLabel = ''; renderPane(paneId); }
+    },
+    { sep: true },
     {
       label: tab.locked ? '🔓 ロック解除' : '🔒 ロック',
       action: () => {
@@ -1784,8 +1853,11 @@ function setupContextMenu() {
 
 function showCtxMenu(x, y, items) {
   ctxMenuEl.innerHTML = '';
+  ctxMenuEl.scrollTop = 0;
   items.forEach(item => {
-    if (item.sep) {
+    if (item.content) {
+      ctxMenuEl.appendChild(item.content);
+    } else if (item.sep) {
       const sep = document.createElement('div');
       sep.className = 'ctx-sep';
       ctxMenuEl.appendChild(sep);
@@ -1808,8 +1880,8 @@ function showCtxMenu(x, y, items) {
   });
 
   ctxMenuEl.style.display = 'block';
-  ctxMenuEl.style.left = `${Math.min(x, window.innerWidth - 180)}px`;
-  ctxMenuEl.style.top  = `${Math.min(y, window.innerHeight - ctxMenuEl.offsetHeight - 10)}px`;
+  ctxMenuEl.style.left = `${Math.max(0, Math.min(x, window.innerWidth - ctxMenuEl.offsetWidth - 8))}px`;
+  ctxMenuEl.style.top  = `${Math.max(0, Math.min(y, window.innerHeight - ctxMenuEl.offsetHeight - 10))}px`;
 }
 
 function closeCtxMenu() {
