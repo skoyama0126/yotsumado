@@ -128,6 +128,17 @@ app.whenReady().then(async () => {
       hoverFolder.dispatchEvent(new DragEvent('dragleave', {dataTransfer:drag,bubbles:true}));
       check(!dragHint.isConnected && !document.querySelector('.drop-target'), 'drag leave left a hint');
       check(externalDrag.defaultPrevented, 'browser drag was not replaced by native drag');
+      const background = document.querySelector('#pane-0 .file-list-wrap');
+      const invalid = type => background.dispatchEvent(new DragEvent(type, {dataTransfer:drag,bubbles:true,cancelable:true}));
+      invalid('dragover');
+      check(drag.dropEffect === 'none' && !dragHint.isConnected && !document.querySelector('.drop-target'),
+        'same-folder drop was advertised');
+      invalid('drop');
+      check(!draggedPaths, 'same-folder drop left the drag active');
+      check(fileDropAction(['c:/Work/file.txt'], 'C:/WORK/', {ctrlKey:true}) === 'none' &&
+        fileDropAction(['C:/work/foo'], 'C:/work/foo', {}) === 'none' &&
+        fileDropAction(['C:/work/foo'], 'C:/work/foo/sub', {}) === 'none' &&
+        fileDropAction(['C:/work/foo'], 'C:/work/foobar', {}) === 'move', 'invalid drop path checks');
       await wait();
       check(!draggedPaths, 'canceled native drag left a pending transfer');
       check(!document.querySelector('.drop-target'), 'drop highlight remained');

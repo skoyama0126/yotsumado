@@ -21,7 +21,8 @@ test('copy/move round trip, collision and self/descendant protection', async () 
     await assert.rejects(transferPath(file, target), /上書きしません/);
     await assert.rejects(transferPath(file, target, true), /上書きしません/);
     assert.equal(await fs.readFile(path.join(target, 'sample.txt'), 'utf8'), 'original');
-    await assert.rejects(transferPath(file, source), /同じ/);
+    await assert.rejects(transferPath(file, source), { code: 'ESAMEPATH' });
+    await assert.rejects(transferPath(file, source, true), { code: 'ESAMEPATH' });
     await assert.rejects(transferPath(source, source), /配下/);
     await transferPath(source, moved, true);
     assert.equal(await fs.readFile(path.join(moved, '日本語 source', 'sample.txt'), 'utf8'), 'changed');

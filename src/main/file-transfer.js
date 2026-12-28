@@ -95,7 +95,11 @@ async function transferPath(source, destinationDirectory, move = false, options 
   if (!(await fsp.stat(directoryReal)).isDirectory()) throw new Error('コピー先がフォルダではありません');
   let destination = path.join(directoryReal, path.basename(source));
   const relative = path.relative(sourceReal, destination);
-  if (!relative) throw new Error('コピー元とコピー先が同じです');
+  if (!relative) {
+    const error = new Error('コピー元とコピー先が同じです');
+    error.code = 'ESAMEPATH';
+    throw error;
+  }
   if ((await fsp.stat(sourceReal)).isDirectory() && !path.isAbsolute(relative) &&
       relative !== '..' && !relative.startsWith(`..${path.sep}`)) throw new Error('自分自身の配下にはコピー・移動できません');
 
