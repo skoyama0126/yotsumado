@@ -105,6 +105,12 @@ app.whenReady().then(async () => {
       for (const theme of ['light', 'gray', 'dark']) {
         applyTheme(theme);
         first().click();
+        const focused = document.querySelector('.pane.focused');
+        if (getComputedStyle(focused, '::after').content !== 'none' ||
+            bg(0, '.pane-number') === bg(1, '.pane-number') ||
+            getComputedStyle(first()).borderBottomColor === getComputedStyle(document.querySelector('#pane-1 .tab.active')).borderBottomColor) {
+          throw Error(theme + ' focus should be indicated on the tab and number only');
+        }
         const divider = document.querySelector('.pane-divider-h');
         const line = getComputedStyle(divider).backgroundColor;
         if (divider.offsetHeight !== 4 || line === 'rgba(0, 0, 0, 0)' ||

@@ -313,7 +313,7 @@ textarea,
 .tab::before {
   content: '';
   position: absolute;
-  inset: 2px 0 auto;
+  inset: 0 0 auto;
   height: 3px;
   background: var(--tab-color, transparent);
   pointer-events: none;
@@ -322,7 +322,7 @@ textarea,
 .tab.active {
   background: color-mix(in srgb, var(--pane-color, var(--bg2)) 34%, var(--bg2));
   color: var(--text);
-  border-bottom: 2px solid var(--tab-color, var(--accent));
+  border-bottom: 2px solid transparent;
 }
 
 .tab .tab-label {
@@ -928,13 +928,12 @@ textarea,
 }
 
 /* Active pane indicator */
-.pane.focused::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 2px solid var(--accent);
-  pointer-events: none;
-  z-index: 5;
+.pane.focused .pane-number {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
 }
-.pane.focused .pane-number { background: var(--accent); color: #fff; }
-.pane.focused .tab-bar { border-bottom-color: var(--accent); }
+.pane.focused .tab.active {
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}

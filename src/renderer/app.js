@@ -722,7 +722,17 @@ function driveRoot(filePath) {
   return normalized.match(/^(?:[a-z]:|\/\/[^/]+\/[^/]+)(?=\/|$)/i)?.[0].toLowerCase();
 }
 
+function dropPathKey(filePath) {
+  return filePath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
 function fileDropAction(sources, destination, event) {
+  // 元の場所、選択したフォルダ自身、その配下はドロップ先にしない。
+  const target = dropPathKey(destination);
+  if (sources.some(source => {
+    const item = dropPathKey(source);
+    return item.slice(0, item.lastIndexOf('/')) === target || item === target || target.startsWith(item + '/');
+  })) return 'none';
   if (event.ctrlKey) return 'copy';
   if (event.shiftKey) return 'move';
   const root = driveRoot(destination);
@@ -750,6 +760,11 @@ function setupFileDrop(element, paneId, destination) {
     event.preventDefault();
     event.stopPropagation();
     const action = fileDropAction(draggedPaths, destination, event);
+    if (action === 'none') {
+      event.dataTransfer.dropEffect = 'none';
+      clearFileDropTarget();
+      return;
+    }
     // Windowsのコピー専用ドラッグでもドロップを受け付け、実際の操作はヒントに表示する。
     const allowed = event.dataTransfer.effectAllowed;
     const copyOnly = allowed === 'copy' || allowed === 'copyLink';
@@ -779,10 +794,12 @@ function setupFileDrop(element, paneId, destination) {
     event.preventDefault();
     event.stopPropagation();
     const sources = draggedPaths;
-    const move = fileDropAction(sources, destination, event) === 'move';
+    const action = fileDropAction(sources, destination, event);
     clearFileDrag();
+    if (action === 'none') return;
     for (const source of sources) {
-      const result = await transferWithUi(source, destination, move);
+      const result = await transferWithUi(source, destination, action === 'move');
+      if (result.code === 'ESAMEPATH') continue;
       if (result.code === 'ECANCELED') break;
       if (result.error) { alert(`操作に失敗しました: ${result.error}`); break; }
     }
