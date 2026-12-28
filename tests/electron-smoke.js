@@ -106,21 +106,53 @@ app.whenReady().then(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', {key:'v',ctrlKey:true,bubbles:true}));
       await wait();
       const drag = new DataTransfer();
+      // 合成イベントのDataTransferはnone固定なので、OSが許可する効果と選択結果を模擬する。
+      Object.defineProperties(drag, {
+        effectAllowed: {value:'copyMove',writable:true},
+        dropEffect: {value:'none',writable:true},
+      });
       const secondRow = document.querySelectorAll('#pane-0 tbody tr')[1];
       secondRow.dispatchEvent(new MouseEvent('click', {bubbles:true,ctrlKey:true}));
       const externalDrag = new DragEvent('dragstart', {dataTransfer:drag,bubbles:true,cancelable:true});
       secondRow.dispatchEvent(externalDrag);
+      const hoverFolder = document.querySelectorAll('#pane-0 tbody tr')[2];
+      const hover = flags => hoverFolder.dispatchEvent(new DragEvent('dragover', {dataTransfer:drag,bubbles:true,cancelable:true,...flags}));
+      hover({});
+      check(drag.dropEffect === 'move' && dragHint.textContent.includes('folder-002'), 'missing sibling folder feedback');
+      hover({ctrlKey:true});
+      check(drag.dropEffect === 'copy' && dragHint.textContent.includes('コピー'), 'Ctrl did not update drag feedback');
+      drag.effectAllowed = 'copy';
+      hover({});
+      check(drag.dropEffect === 'copy' && dragHint.textContent.includes('移動'), 'copy-only native feedback missing');
+      drag.effectAllowed = 'copyMove';
+      hoverFolder.dispatchEvent(new DragEvent('dragleave', {dataTransfer:drag,bubbles:true}));
+      check(!dragHint.isConnected && !document.querySelector('.drop-target'), 'drag leave left a hint');
       check(externalDrag.defaultPrevented, 'browser drag was not replaced by native drag');
       await wait();
       check(!draggedPaths, 'canceled native drag left a pending transfer');
       check(!document.querySelector('.drop-target'), 'drop highlight remained');
       document.querySelectorAll('#pane-0 tbody tr')[110].click();
-      document.querySelectorAll('#pane-0 tbody tr')[110].dispatchEvent(new DragEvent('dragstart', {dataTransfer:drag,bubbles:true}));
-      document.querySelector('#pane-2 .file-list-wrap').dispatchEvent(new DragEvent('drop', {dataTransfer:drag,bubbles:true,cancelable:true}));
-      await wait();
-      document.querySelectorAll('#pane-0 tbody tr')[110].dispatchEvent(new DragEvent('dragstart', {dataTransfer:drag,bubbles:true}));
-      document.querySelector('#pane-3 .file-list-wrap').dispatchEvent(new DragEvent('drop', {dataTransfer:drag,bubbles:true,cancelable:true,shiftKey:true}));
-      await wait();
+      await navigateTo(2, 'D:/target');
+      const dropFile = async (selector, action, modifiers = {}) => {
+        const source = document.querySelectorAll('#pane-0 tbody tr')[110];
+        const target = document.querySelector(selector);
+        const options = {dataTransfer:drag,bubbles:true,cancelable:true,clientX:120,clientY:100,...modifiers};
+        source.dispatchEvent(new DragEvent('dragstart', options));
+        target.dispatchEvent(new DragEvent('dragover', options));
+        const hint = document.querySelector('#file-drag-hint');
+        check(drag.dropEffect === action && hint?.textContent.includes(action === 'move' ? '移動' : 'コピー'),
+          'incorrect drop feedback: ' + JSON.stringify({action, effect:drag.dropEffect, allowed:drag.effectAllowed, hint:hint?.textContent, paths:draggedPaths}));
+        target.dispatchEvent(new DragEvent('drop', options));
+        check(!hint.isConnected && !document.querySelector('.drop-target'), 'drop feedback was not cleared');
+        await wait();
+      };
+      const sibling = '#pane-0 tbody tr:nth-child(2) .file-name-text';
+      await dropFile(sibling, 'move');
+      await dropFile('#pane-2 .file-list-wrap', 'copy');
+      await dropFile(sibling, 'copy', {ctrlKey:true});
+      await dropFile('#pane-2 .file-list-wrap', 'move', {shiftKey:true});
+      check(fileDropAction(['//server/share/a.txt'], '//SERVER/Share/sub', {}) === 'move' &&
+        fileDropAction(['//server/share/a.txt'], '//server/share2', {}) === 'copy', 'UNC share comparison failed');
       const conflictTransfer = transferWithUi('C:\\\\conflict.txt', 'C:\\\\', false);
       await wait();
       check(document.querySelector('#choice-dialog-overlay').style.display === 'flex', 'conflict choices were not shown');
@@ -143,12 +175,15 @@ app.whenReady().then(async () => {
       check(document.querySelector('.native-file-icon'), 'native file icon missing');
       return 'scroll, double click, sidebar preview, rename, keyboard copy, drag copy/move, image preview';
     })()`);
-    if (fileDrags.length !== 3 || fileDrags[0].length !== 2 || !fileDrags[0].some(p => p.endsWith('sample.txt')) ||
+    if (fileDrags.length !== 5 || fileDrags[0].length !== 2 || !fileDrags[0].some(p => p.endsWith('sample.txt')) ||
         !fileDrags[0].some(p => p.endsWith('folder-001')) || fileDrags.slice(1).some(paths => paths.length !== 1)) {
       throw Error('Wrong native drag paths: ' + JSON.stringify(fileDrags));
     }
-    console.log('PASS: native file drag, multi-selection, cancellation and pane copy/move');
-    if (calls.filter(c => c[0] === 'copy-path').length !== 3 || calls.filter(c => c[0] === 'move-path').length !== 1 ||
+    const drops = transferRequests.slice(1, 5).map(r => [r.destinationDirectory, r.move]);
+    const expectedDrops = [[entries[1].fullPath, true], ['D:/target', false], [entries[1].fullPath, false], ['D:/target', true]];
+    if (JSON.stringify(drops) !== JSON.stringify(expectedDrops)) throw Error('Wrong drop targets or operations: ' + JSON.stringify(drops));
+    console.log('PASS: native drag, same-drive move, cross-drive copy, Ctrl/Shift overrides and cursor hint');
+    if (calls.filter(c => c[0] === 'copy-path').length !== 4 || calls.filter(c => c[0] === 'move-path').length !== 2 ||
         !calls.some(c => c[0] === 'rename-path' && c[2] === 'renamed.md')) throw Error('Incorrect IPC calls: ' + JSON.stringify(calls));
     if (!transferRequests.some(request => request.source.endsWith('conflict.txt') && request.conflict === 'rename')) {
       throw Error('Conflict rename choice was not sent');
