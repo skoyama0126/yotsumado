@@ -469,7 +469,7 @@ async function transferWithUi(source, destinationDirectory, move) {
     }
     if (result.code !== 'EEXIST') return result;
     conflict = await showChoiceDialog(
-      `「${source.split(/[/\\]/).pop()}」はコピー先に既にあります。`,
+      `「${source.split(/[/\\]/).pop()}」は${move ? '移動' : 'コピー'}先に既にあります。`,
       [
         { label: '上書き', value: 'overwrite' },
         { label: '別名で保存', value: 'rename' },
@@ -716,9 +716,32 @@ function startInlineRename(edit) {
   return input;
 }
 
+// ドライブ文字または UNC のサーバー名＋共有名を比較する。不明な場合はコピー。
+function driveRoot(filePath) {
+  const normalized = filePath.replace(/\\/g, '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '');
+  return normalized.match(/^(?:[a-z]:|\/\/[^/]+\/[^/]+)(?=\/|$)/i)?.[0].toLowerCase();
+}
+
+function fileDropAction(sources, destination, event) {
+  if (event.ctrlKey) return 'copy';
+  if (event.shiftKey) return 'move';
+  const root = driveRoot(destination);
+  return root && sources.every(source => driveRoot(source) === root) ? 'move' : 'copy';
+}
+
+let fileDropTarget = null;
+const dragHint = document.createElement('div');
+dragHint.id = 'file-drag-hint';
+
+function clearFileDropTarget() {
+  fileDropTarget?.classList.remove('drop-target');
+  fileDropTarget = null;
+  dragHint.remove();
+}
+
 function clearFileDrag() {
   draggedPaths = null;
-  document.querySelectorAll('.drop-target').forEach(el => el.classList.remove('drop-target'));
+  clearFileDropTarget();
 }
 
 function setupFileDrop(element, paneId, destination) {
@@ -726,21 +749,40 @@ function setupFileDrop(element, paneId, destination) {
     if (!draggedPaths) return;
     event.preventDefault();
     event.stopPropagation();
-    // Windows側のドラッグはコピー専用。ペイン間の移動はドロップ時に実行する。
-    event.dataTransfer.dropEffect = 'copy';
-    element.classList.add('drop-target');
+    const action = fileDropAction(draggedPaths, destination, event);
+    // Windowsのコピー専用ドラッグでもドロップを受け付け、実際の操作はヒントに表示する。
+    const allowed = event.dataTransfer.effectAllowed;
+    const copyOnly = allowed === 'copy' || allowed === 'copyLink';
+    event.dataTransfer.dropEffect = copyOnly ? 'copy' : action;
+    if (fileDropTarget !== element) {
+      fileDropTarget?.classList.remove('drop-target');
+      fileDropTarget = element;
+      element.classList.add('drop-target');
+      document.body.appendChild(dragHint);
+    }
+    if (dragHint.dataset.action !== action || dragHint.dataset.path !== destination) {
+      dragHint.dataset.action = action;
+      dragHint.dataset.path = destination;
+      dragHint.textContent = (action === 'move' ? '→ 移動' : '＋ コピー') + ' ｜ ' + labelOf(destination);
+    }
+    const { offsetWidth: width, offsetHeight: height } = dragHint;
+    const left = event.clientX + 16 + width > innerWidth ? event.clientX - width - 12 : event.clientX + 16;
+    const top = event.clientY + 24 + height > innerHeight ? event.clientY - height - 12 : event.clientY + 24;
+    dragHint.style.left = Math.max(0, left) + 'px';
+    dragHint.style.top = Math.max(0, top) + 'px';
   });
   element.addEventListener('dragleave', event => {
-    if (!element.contains(event.relatedTarget)) element.classList.remove('drop-target');
+    if (fileDropTarget === element && !element.contains(event.relatedTarget)) clearFileDropTarget();
   });
   element.addEventListener('drop', async event => {
     if (!draggedPaths) return;
     event.preventDefault();
     event.stopPropagation();
     const sources = draggedPaths;
+    const move = fileDropAction(sources, destination, event) === 'move';
     clearFileDrag();
     for (const source of sources) {
-      const result = await transferWithUi(source, destination, event.shiftKey);
+      const result = await transferWithUi(source, destination, move);
       if (result.code === 'ECANCELED') break;
       if (result.error) { alert(`操作に失敗しました: ${result.error}`); break; }
     }
