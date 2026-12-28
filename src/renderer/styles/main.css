@@ -206,6 +206,7 @@ textarea,
 
 /* ── Pane area ── */
 #pane-area {
+  --pane-divider: color-mix(in srgb, var(--text2) 60%, var(--bg2));
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -220,24 +221,20 @@ textarea,
   overflow: hidden;
 }
 
-.pane-divider-v {
-  width: 4px;
-  background: var(--bg);
-  cursor: col-resize;
-  flex-shrink: 0;
-}
-.pane-divider-v:hover { background: var(--accent); }
-
+.pane-divider-v,
 .pane-divider-h {
-  height: 4px;
-  background: var(--bg);
-  cursor: row-resize;
+  background: var(--pane-divider);
   flex-shrink: 0;
 }
-.pane-divider-h:hover { background: var(--accent); }
+.pane-divider-v { width: 4px; cursor: col-resize; }
+.pane-divider-h { height: 4px; cursor: row-resize; }
+.pane-divider-v:hover, .pane-divider-h:hover { background: var(--accent2); }
 
 /* ── Single Pane ── */
 .pane {
+  --pane-field: color-mix(in srgb, var(--pane-color, var(--bg)) 10%, var(--bg));
+  --pane-line: color-mix(in srgb, var(--pane-color, var(--border)) 30%, var(--border));
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -247,12 +244,32 @@ textarea,
 }
 
 /* Tab bar */
+.pane.tinted :is(.tab-bar, .pane-toolbar, .addr-bar) {
+  --text2: color-mix(in srgb, var(--text) 85%, var(--bg2));
+  --text3: color-mix(in srgb, var(--text) 72%, var(--bg2));
+}
+
+.pane-number {
+  flex: none;
+  align-self: center;
+  display: grid;
+  place-items: center;
+  margin: 0 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--bg4);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .tab-bar {
   height: var(--tab-h);
   display: flex;
   align-items: stretch;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--pane-color, var(--bg)) 20%, var(--bg));
+  border-bottom: 1px solid var(--pane-line);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -276,10 +293,19 @@ textarea,
 
 .tab:hover { background: var(--bg3); color: var(--text); }
 
+.tab::before {
+  content: '';
+  position: absolute;
+  inset: 2px 0 auto;
+  height: 3px;
+  background: var(--tab-color, transparent);
+  pointer-events: none;
+}
+
 .tab.active {
-  background: var(--bg2);
+  background: color-mix(in srgb, var(--pane-color, var(--bg2)) 34%, var(--bg2));
   color: var(--text);
-  border-bottom: 2px solid var(--accent);
+  border-bottom: 2px solid var(--tab-color, var(--accent));
 }
 
 .tab .tab-label {
@@ -330,8 +356,8 @@ textarea,
   align-items: center;
   padding: 2px 8px 5px;
   gap: 6px;
-  background: var(--bg3);
-  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--pane-color, var(--bg3)) 20%, var(--bg3));
+  border-bottom: 1px solid var(--pane-line);
   flex-shrink: 0;
 }
 
@@ -358,18 +384,25 @@ textarea,
 .addr-bar .copy-path {
   flex-shrink: 0;
   width: 28px;
+  height: 24px;
   padding: 0;
   font-size: 15px;
 }
+.addr-bar .copy-path.copied {
+  background: color-mix(in srgb, #22a65a 16%, var(--bg2));
+  color: #147639;
+  font-weight: 700;
+}
+[data-theme="dark"] .addr-bar .copy-path.copied { color: #6ee7a2; }
 
 .pane-search, .view-mode-select { min-height: 24px; }
 .pane-search {
   flex: 1;
   min-width: 60px;
   padding: 3px 7px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--pane-line);
   border-radius: 4px;
-  background: var(--bg);
+  background: var(--pane-field);
   color: var(--text);
   font-size: 11px;
 }
@@ -377,9 +410,9 @@ textarea,
 .view-mode-select {
   min-width: 58px;
   padding: 3px 2px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--pane-line);
   border-radius: 4px;
-  background: var(--bg);
+  background: var(--pane-field);
   color: var(--text);
   font-size: 10px;
 }
@@ -387,8 +420,8 @@ textarea,
 .addr-input {
   flex: 1;
   min-width: 0;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: var(--pane-field);
+  border: 1px solid var(--pane-line);
   border-radius: 4px;
   color: var(--text);
   padding: 3px 8px;
@@ -404,8 +437,8 @@ textarea,
   min-width: 0;
   display: flex;
   align-items: center;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: var(--pane-field);
+  border: 1px solid var(--pane-line);
   border-radius: 4px;
   padding: 3px 8px;
   font-size: 12px;
@@ -720,6 +753,8 @@ textarea,
 /* Context menu */
 #ctx-menu {
   position: fixed;
+  width: max-content;
+  max-width: 100vw;
   background: var(--bg3);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -738,6 +773,28 @@ textarea,
 }
 #ctx-menu .ctx-item:hover { background: var(--accent); }
 #ctx-menu .ctx-sep { height: 1px; background: var(--border); margin: 3px 0; }
+
+.tab-palette {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+}
+.tab-palette button {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid rgba(0,0,0,.12);
+  background: var(--bg2);
+  color: var(--text2);
+  cursor: pointer;
+}
+.tab-palette button[aria-pressed="true"],
+.tab-palette button:hover,
+.tab-palette button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
 
 /* Input dialog */
 #input-dialog-overlay {
@@ -854,4 +911,13 @@ textarea,
 }
 
 /* Active pane indicator */
+.pane.focused::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+  z-index: 5;
+}
+.pane.focused .pane-number { background: var(--accent); color: #fff; }
 .pane.focused .tab-bar { border-bottom-color: var(--accent); }
